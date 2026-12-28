@@ -1,0 +1,95 @@
+import { z } from 'zod';
+import { LeadIntent, LeadSource, LeadStage, Priority, PropertyType } from '@prisma/client';
+
+const uuidParam = z.object({
+  id: z.string().uuid('Invalid lead ID'),
+});
+
+export const createLeadSchema = {
+  body: z.object({
+    fullName: z.string().trim().min(2).max(120),
+    phone: z.string().trim().min(7).max(20),
+    email: z.string().trim().email().toLowerCase().optional().nullable(),
+    source: z.nativeEnum(LeadSource).optional(),
+    ownerId: z.string().uuid().optional().nullable(),
+    location: z.string().trim().max(150).optional().nullable(),
+    propertyType: z.nativeEnum(PropertyType).optional().nullable(),
+    minBudget: z.coerce.number().nonnegative().optional().nullable(),
+    maxBudget: z.coerce.number().nonnegative().optional().nullable(),
+    currency: z.string().trim().length(3).default('INR'),
+    intent: z.nativeEnum(LeadIntent).optional(),
+    preferences: z.record(z.unknown()).optional().nullable(),
+    timeframe: z.string().trim().max(100).optional().nullable(),
+    tags: z.array(z.string().trim().min(1)).optional(),
+    priority: z.nativeEnum(Priority).optional(),
+    nextFollowUpAt: z.coerce.date().optional().nullable(),
+    allowDuplicate: z.boolean().optional().default(false),
+  }),
+};
+
+export const updateLeadSchema = {
+  params: uuidParam,
+  body: z.object({
+    fullName: z.string().trim().min(2).max(120).optional(),
+    phone: z.string().trim().min(7).max(20).optional(),
+    email: z.string().trim().email().toLowerCase().optional().nullable(),
+    source: z.nativeEnum(LeadSource).optional(),
+    location: z.string().trim().max(150).optional().nullable(),
+    propertyType: z.nativeEnum(PropertyType).optional().nullable(),
+    minBudget: z.coerce.number().nonnegative().optional().nullable(),
+    maxBudget: z.coerce.number().nonnegative().optional().nullable(),
+    currency: z.string().trim().length(3).optional(),
+    intent: z.nativeEnum(LeadIntent).optional(),
+    preferences: z.record(z.unknown()).optional().nullable(),
+    timeframe: z.string().trim().max(100).optional().nullable(),
+    tags: z.array(z.string().trim().min(1)).optional(),
+    priority: z.nativeEnum(Priority).optional(),
+    nextFollowUpAt: z.coerce.date().optional().nullable(),
+    isDuplicateFlagged: z.boolean().optional(),
+  }),
+};
+
+export const listLeadsSchema = {
+  query: z.object({
+    search: z.string().trim().optional(),
+    ownerId: z.string().uuid().optional(),
+    source: z.nativeEnum(LeadSource).optional(),
+    stage: z.nativeEnum(LeadStage).optional(),
+    priority: z.nativeEnum(Priority).optional(),
+    location: z.string().trim().optional(),
+    dueBefore: z.coerce.date().optional(),
+    dueAfter: z.coerce.date().optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    limit: z.coerce.number().int().min(1).max(100).default(20),
+    sortBy: z.enum(['createdAt', 'updatedAt', 'leadScore', 'nextFollowUpAt', 'fullName']).default('createdAt'),
+    sortOrder: z.enum(['asc', 'desc']).default('desc'),
+  }),
+};
+
+export const leadIdParamSchema = {
+  params: uuidParam,
+};
+
+export const assignLeadSchema = {
+  params: uuidParam,
+  body: z.object({
+    ownerId: z.string().uuid('Invalid owner user ID'),
+  }),
+};
+
+export const updateLeadStageSchema = {
+  params: uuidParam,
+  body: z.object({
+    stage: z.nativeEnum(LeadStage),
+    reason: z.string().trim().max(500).optional(),
+    lostReason: z.string().trim().max(500).optional(),
+  }),
+};
+
+export const addLeadNoteSchema = {
+  params: uuidParam,
+  body: z.object({
+    title: z.string().trim().min(1).max(150).default('Agent note'),
+    description: z.string().trim().min(1).max(2000),
+  }),
+};

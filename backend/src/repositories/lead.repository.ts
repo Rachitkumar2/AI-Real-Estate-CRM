@@ -1,0 +1,119 @@
+import { Prisma, LeadStage } from '@prisma/client';
+import { prisma } from '../config/prisma';
+
+export const leadRepository = {
+  async findDuplicates(organizationId: string, phone: string, email?: string | null, excludeId?: string) {
+    const orConditions: Prisma.LeadWhereInput[] = [{ phone }];
+    if (email) {
+      orConditions.push({ email: { equals: email, mode: 'insensitive' } });
+    }
+
+    return prisma.lead.findMany({
+      where: {
+        organizationId,
+        ...(excludeId ? { id: { not: excludeId } } : {}),
+        OR: orConditions,
+      },
+      select: {
+        id: true,
+        fullName: true,
+        phone: true,
+        email: true,
+        stage: true,
+        ownerId: true,
+      },
+    });
+  },
+
+  async findById(organizationId: string, id: string) {
+    return prisma.lead.findFirst({
+      where: { id, organizationId },
+      include: {
+        owner: { select: { id: true, name: true, email: true, role: true } },
+        properties: {
+          include: {
+            property: {
+              select: {
+                id: true,
+                projectName: true,
+                title: true,
+                location: true,
+                price: true,
+                currency: true,
+                availability: true,
+              },
+            },
+          },
+        },
+        _count: {
+          select: {
+            communications: true,
+            calls: true,
+            tasks: true,
+            siteVisits: true,
+          },
+        },
+      },
+    });
+  },
+
+  async findMany(
+    organizationId: string,
+    filters: {
+      search?: string;
+      ownerId?: string;
+      source?: Prisma.EnumLeadSourceFilter | any;
+      stage?: LeadStage;
+      priority?: any;
+      location?: string;
+      dueBefore?: Date;
+      dueAfter?: Date;
+    },
+    pagination: { page: number; limit: number; sortBy: string; sortOrder: 'asc' | 'desc' }
+  ) {
+    const where: Prisma.LeadWhereInput = {
+      organizationId,
+      ...(filters.ownerId ? { ownerId: filters.ownerId } : {}),
+      ...(filters.source ? { source: filters.source } : {}),
+      ...(filters.stage ? { stage: filters.stage } : {}),
+      ...(filters.priority ? { priority: filters.priority } : {}),
+      ...(filters.location
+        ? { location: { contains: filters.location, mode: 'insensitive' } }
+        : {}),
+      ...((filters.dueBefore || filters.dueAfter)
+        ? {
+            nextFollowUpAt: {
+              ...(filters.dueBefore ? { lte: filters.dueBefore } : {}),
+              ...(filters.dueAfter ? { gte: filters.dueAfter } : {}),
+            },
+          }
+        : {}),
+      ...(filters.search
+        ? {
+            OR: [
+              { fullName: { contains: filters.search, mode: 'insensitive' } },
+              { phone: { contains: filters.search } },
+              { email: { contains: filters.search, mode: 'insensitive' } },
+            ],
+          }
+        : {}),
+    };
+
+    const skip = (pagination.page - 1) * pagination.limit;
+
+    const [items, total] = await Promise.all([
+      prisma.lead.findMany({
+        where,
+        skip,
+        take: pagination.limit,
+        orderBy: { [pagination.sortBy]: pagination.sortOrder },
+        include: {
+          owner: { select: { id: true, name: true, email: true, role: true } },
+        },
+      }),
+      prisma.lead.count({ where }),
+    ]);
+
+    return { items, total };
+  },
+};
