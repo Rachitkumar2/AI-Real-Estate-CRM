@@ -21,6 +21,16 @@ const envSchema = z.object({
   TWILIO_WHATSAPP_NUMBER: z.string().default('whatsapp:+14155238886'),
   TWILIO_SMS_NUMBER: z.string().optional(),
 
+  // Exotel programmable voice
+  EXOTEL_API_KEY: z.string().optional(),
+  EXOTEL_API_TOKEN: z.string().optional(),
+  EXOTEL_SID: z.string().optional(),
+  EXOTEL_SUBDOMAIN: z.string().default('api.exotel.com'),
+  EXOTEL_CALLER_ID: z.string().optional(),
+  EXOTEL_RECORDING_NOTICE_URL: z.string().url().optional(),
+  EXOTEL_WEBHOOK_USERNAME: z.string().optional(),
+  EXOTEL_WEBHOOK_PASSWORD: z.string().optional(),
+
   // Public Webhook Base URL (e.g. ngrok HTTPS URL)
   WEBHOOK_BASE_URL: z.string().optional(),
 });

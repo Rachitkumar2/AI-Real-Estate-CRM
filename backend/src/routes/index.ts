@@ -7,6 +7,7 @@ import taskRoutes from './task.routes';
 import siteVisitRoutes from './siteVisit.routes';
 import communicationRoutes from './communication.routes';
 import webhookRoutes from './webhook.routes';
+import callRoutes from './call.routes';
 
 const router = Router();
 
@@ -23,6 +24,7 @@ router.get('/', (_req, res) => {
       siteVisits: '/api/v1/site-visits',
       communications: '/api/v1/communications',
       webhooks: '/api/v1/webhooks',
+      calls: '/api/v1/calls',
     },
   });
 });
@@ -35,5 +37,6 @@ router.use('/tasks', taskRoutes);
 router.use('/site-visits', siteVisitRoutes);
 router.use('/communications', communicationRoutes);
 router.use('/webhooks', webhookRoutes);
+router.use('/calls', callRoutes);
 
 export default router;
