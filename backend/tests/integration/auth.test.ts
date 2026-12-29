@@ -74,4 +74,41 @@ describe('Authentication & Multi-Tenant Isolation APIs', () => {
     expect(res.status).toBe(401);
     expect(res.body.error.code).toBe('UNAUTHORIZED');
   });
+
+  it('POST /api/v1/auth/register rejects duplicate email, invalid password, and isolates new org data', async () => {
+    const dupRes = await request(app).post('/api/v1/auth/register').send({
+      organizationName: 'Duplicate Org',
+      name: 'Dup User',
+      email: 'manager@horizon.test',
+      password: 'Password@123',
+    });
+    expect(dupRes.status).toBe(409);
+    expect(dupRes.body.error.code).toBe('EMAIL_EXISTS');
+
+    const badPassRes = await request(app).post('/api/v1/auth/register').send({
+      organizationName: 'Short Pass Org',
+      name: 'Short Pass',
+      email: `short.pass.${Date.now()}@example.test`,
+      password: '123',
+    });
+    expect(badPassRes.status).toBe(400);
+    expect(badPassRes.body.error.code).toBe('VALIDATION_ERROR');
+
+    const newEmail = `isolated.mgr.${Date.now()}@example.test`;
+    const regRes = await request(app).post('/api/v1/auth/register').send({
+      organizationName: 'Isolated Realty',
+      name: 'Isolated Manager',
+      email: newEmail,
+      password: 'Password@123',
+    });
+    expect(regRes.status).toBe(201);
+    expect(regRes.body.data.user.role).toBe('MANAGER');
+    createdOrgIds.push(regRes.body.data.organization.id);
+
+    const leadsRes = await request(app)
+      .get('/api/v1/leads')
+      .set('Authorization', `Bearer ${regRes.body.data.accessToken}`);
+    expect(leadsRes.status).toBe(200);
+    expect(leadsRes.body.data).toEqual([]);
+  });
 });

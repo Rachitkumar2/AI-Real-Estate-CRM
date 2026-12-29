@@ -8,6 +8,7 @@ interface AuthContextValue {
   isLoading: boolean;
   isAuthenticated: boolean;
   login: (email: string, password: string) => Promise<void>;
+  register: (input: { organizationName: string; name: string; email: string; password: string }) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -44,6 +45,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isAuthenticated: Boolean(user),
     login: async (email, password) => {
       const payload = await authApi.login(email, password) as AuthPayload;
+      tokenStore.setTokens(payload);
+      setUser(payload.user);
+      setOrganization(payload.organization);
+    },
+    register: async (input) => {
+      const payload = await authApi.register(input) as AuthPayload;
       tokenStore.setTokens(payload);
       setUser(payload.user);
       setOrganization(payload.organization);

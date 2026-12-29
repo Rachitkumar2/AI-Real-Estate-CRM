@@ -1,5 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { taskService } from '../services/task.service';
+import type { AuthUser } from '../types/express';
+
+const agentScope = (user: AuthUser) => user.role === 'AGENT' ? user.userId : undefined;
 
 export const taskController = {
   async create(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -17,8 +20,17 @@ export const taskController = {
 
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const result = await taskService.listTasks(req.user!.organizationId, req.query);
+      const result = await taskService.listTasks(req.user!.organizationId, req.query, agentScope(req.user!));
       res.status(200).json({ success: true, data: result.items, pagination: result.pagination });
+    } catch (err) {
+      next(err);
+    }
+  },
+
+  async listAssignees(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const assignees = await taskService.listAssignees(req.user!.organizationId);
+      res.status(200).json({ success: true, data: assignees });
     } catch (err) {
       next(err);
     }
@@ -26,7 +38,7 @@ export const taskController = {
 
   async getById(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const task = await taskService.getTaskById(req.user!.organizationId, String(req.params.id));
+      const task = await taskService.getTaskById(req.user!.organizationId, String(req.params.id), agentScope(req.user!));
       res.status(200).json({ success: true, data: task });
     } catch (err) {
       next(err);
@@ -39,7 +51,8 @@ export const taskController = {
         req.user!.organizationId,
         String(req.params.id),
         req.user!.userId,
-        req.body
+        req.body,
+        agentScope(req.user!)
       );
       res.status(200).json({ success: true, data: task });
     } catch (err) {
@@ -52,7 +65,8 @@ export const taskController = {
       const task = await taskService.completeTask(
         req.user!.organizationId,
         String(req.params.id),
-        req.user!.userId
+        req.user!.userId,
+        agentScope(req.user!)
       );
       res.status(200).json({ success: true, data: task });
     } catch (err) {

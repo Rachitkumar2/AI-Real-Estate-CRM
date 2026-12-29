@@ -1,4 +1,6 @@
-import type { ApiResponse, AuthPayload, User, Lead, LeadInput, Pagination, Activity, TimelineEntry, LeadPropertyLink, PropertyMatch, Property, PropertyInput } from '../../types/api';
+import type { ApiResponse, AuthPayload, User, Lead, LeadInput, Pagination, Activity, TimelineEntry, LeadPropertyLink, PropertyMatch, Property, PropertyInput, CommunicationCapabilities, CommunicationEvent, AIInsight, AIInsightType, AIReviewStatus, DashboardAnalytics } from '../../types/api';
+import type { CreateTaskInput, Task, TaskAssignee, UpdateTaskInput } from '../../types/api';
+import type { ScheduleSiteVisitInput, SiteVisit, SiteVisitSummary, UpdateSiteVisitInput } from '../../types/api';
 
 const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL as string | undefined)?.replace(/\/$/, '') || 'http://localhost:5000/api/v1';
 const ACCESS_TOKEN_KEY = 'estateflow.accessToken';
@@ -91,6 +93,8 @@ const apiRequestWithMeta = async <T>(path: string, options: RequestInit = {}): P
 
 export const authApi = {
   login: (email: string, password: string) => apiRequest<AuthPayload>('/auth/login', { method: 'POST', body: JSON.stringify({ email, password }) }),
+  register: (input: { organizationName: string; name: string; email: string; password: string }) =>
+    apiRequest<AuthPayload>('/auth/register', { method: 'POST', body: JSON.stringify(input) }),
   me: () => apiRequest<User>('/auth/me'),
   logout: () => apiRequest<{ message: string }>('/auth/logout', { method: 'POST' }),
 };
@@ -123,7 +127,51 @@ export const crmApi = {
   deleteProperty: (id: string) => apiRequest<{ message: string }>(`/properties/${id}`, { method: 'DELETE' }),
   linkPropertyToLead: (leadId: string, input: { propertyId: string; status?: string; matchScore?: number; matchReason?: string }) => apiRequest<LeadPropertyLink>(`/leads/${leadId}/properties`, { method: 'POST', body: JSON.stringify(input) }),
   unlinkPropertyFromLead: (leadId: string, propertyId: string) => apiRequest<{ message: string }>(`/leads/${leadId}/properties/${propertyId}`, { method: 'DELETE' }),
-  getTasks: (query = 'limit=100&sortOrder=asc') => apiRequest<import('../../types/api').Task[]>(`/tasks?${query}`),
-  getSiteVisits: (query = 'limit=100&sortOrder=asc') => apiRequest<import('../../types/api').SiteVisit[]>(`/site-visits?${query}`),
+  getInbox: (query = 'limit=50&page=1') => apiRequestWithMeta<CommunicationEvent[]>(`/communications/inbox?${query}`),
+  getCommunicationCapabilities: () => apiRequest<CommunicationCapabilities>('/communications/capabilities'),
+  getLeadCommunicationHistory: (leadId: string) => apiRequest<CommunicationEvent[]>(`/communications/lead/${leadId}`),
+  sendWhatsApp: (input: { leadId: string; body: string }) => apiRequest<CommunicationEvent>('/communications/whatsapp/send', { method: 'POST', body: JSON.stringify(input) }),
+  sendSms: (input: { leadId: string; body: string }) => apiRequest<CommunicationEvent>('/communications/sms/send', { method: 'POST', body: JSON.stringify(input) }),
+  startGmailOAuth: () => apiRequest<{ authorizationUrl: string }>('/communications/email/oauth/start'),
+  getGmailStatus: () => apiRequest<{ connected: boolean; emailAddress?: string | null }>('/communications/email/status'),
+  sendEmail: (input: { leadId: string; to: string; subject: string; body: string; propertyId?: string }) => apiRequest<CommunicationEvent>('/communications/email/send', { method: 'POST', body: JSON.stringify(input) }),
+  getCallRecording: async (callId: string) => {
+    const headers = new Headers({ Accept: 'audio/mpeg' }); const token = tokenStore.getAccessToken(); if (token) headers.set('Authorization', `Bearer ${token}`);
+    const response = await fetch(`${API_BASE_URL}/calls/${callId}/recording`, { headers }); if (!response.ok) throw new ApiError(response.status, 'Call recording is not available.'); return URL.createObjectURL(await response.blob());
+  },
+  getTasks: (query = 'limit=100&sortOrder=asc') => apiRequest<Task[]>(`/tasks?${query}`),
+  listTasks: (query: string) => apiRequestWithMeta<Task[]>(`/tasks?${query}`),
+  getTask: (id: string) => apiRequest<Task>(`/tasks/${id}`),
+  listTaskAssignees: () => apiRequest<TaskAssignee[]>('/tasks/assignees'),
+  createTask: (input: CreateTaskInput) => apiRequest<Task>('/tasks', { method: 'POST', body: JSON.stringify(input) }),
+  updateTask: (id: string, input: UpdateTaskInput) => apiRequest<Task>(`/tasks/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  assignTask: (id: string, assignedToId: string) => apiRequest<Task>(`/tasks/${id}/assign`, { method: 'PATCH', body: JSON.stringify({ assignedToId }) }),
+  completeTask: (id: string) => apiRequest<Task>(`/tasks/${id}/complete`, { method: 'PATCH' }),
+  deleteTask: (id: string) => requestEnvelope<never>(`/tasks/${id}`, { method: 'DELETE' }),
+  getSiteVisits: (query = 'limit=100&sortOrder=asc') => apiRequest<SiteVisit[]>(`/site-visits?${query}`),
+  listSiteVisits: async (query: string) => {
+    const result = await requestEnvelope<SiteVisit[]>(`/site-visits?${query}`) as ApiResponse<SiteVisit[]> & { summary?: SiteVisitSummary };
+    return { data: result.data ?? [], pagination: result.pagination, summary: result.summary };
+  },
+  getSiteVisit: (id: string) => apiRequest<SiteVisit>(`/site-visits/${id}`),
+  scheduleSiteVisit: (input: ScheduleSiteVisitInput) => apiRequest<{ visit: SiteVisit; followUpTask: Task | null }>('/site-visits', { method: 'POST', body: JSON.stringify(input) }),
+  updateSiteVisit: (id: string, input: UpdateSiteVisitInput) => apiRequest<SiteVisit>(`/site-visits/${id}`, { method: 'PATCH', body: JSON.stringify(input) }),
+  cancelSiteVisit: (id: string, reason?: string) => apiRequest<SiteVisit>(`/site-visits/${id}/cancel`, { method: 'PATCH', body: JSON.stringify({ reason }) }),
   getProperties: (query = 'limit=100&sortBy=createdAt&sortOrder=desc') => apiRequest<import('../../types/api').Property[]>(`/properties?${query}`),
+  listAIInsights: (query = 'limit=30') => apiRequest<AIInsight[]>(`/ai/insights?${query}`),
+  generateLeadSummary: (leadId: string) => apiRequest<AIInsight>(`/ai/leads/${leadId}/summary`, { method: 'POST' }),
+  extractLeadRequirements: (leadId: string) => apiRequest<AIInsight>(`/ai/leads/${leadId}/extract-requirements`, { method: 'POST' }),
+  scoreLeadWithAI: (leadId: string) => apiRequest<AIInsight>(`/ai/leads/${leadId}/score`, { method: 'POST' }),
+  suggestNextAction: (leadId: string) => apiRequest<AIInsight>(`/ai/leads/${leadId}/next-action`, { method: 'POST' }),
+  suggestReply: (leadId: string, input: { channel: 'WHATSAPP' | 'SMS' | 'EMAIL'; language: 'en' | 'hi' | 'hinglish' }) =>
+    apiRequest<AIInsight>(`/ai/leads/${leadId}/suggest-reply`, { method: 'POST', body: JSON.stringify(input) }),
+  suggestTask: (leadId: string) => apiRequest<AIInsight>(`/ai/leads/${leadId}/suggest-task`, { method: 'POST' }),
+  aiMatchProperties: (leadId: string) => apiRequest<AIInsight>(`/ai/leads/${leadId}/match-properties`, { method: 'POST' }),
+  reviewAIInsight: (
+    id: string,
+    input: { decision: 'APPROVE' | 'REJECT' | 'APPLY'; dueAt?: string; title?: string; description?: string }
+  ) => apiRequest<AIInsight | { insight: AIInsight; appliedRecord: unknown }>(`/ai/insights/${id}/review`, { method: 'POST', body: JSON.stringify(input) }),
+  aiFilterTypes: { types: ['SUMMARY', 'REQUIREMENT_EXTRACTION', 'LEAD_SCORE', 'NEXT_ACTION', 'SUGGESTED_REPLY', 'SUGGESTED_TASK', 'PROPERTY_MATCH'] as AIInsightType[], statuses: ['PENDING_REVIEW', 'APPROVED', 'REJECTED', 'APPLIED'] as AIReviewStatus[] },
+  getDashboardAnalytics: (query = '') =>
+    apiRequest<DashboardAnalytics>(`/dashboard/analytics${query ? `?${query}` : ''}`),
 };

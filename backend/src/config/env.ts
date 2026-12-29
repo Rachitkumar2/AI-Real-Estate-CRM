@@ -31,8 +31,19 @@ const envSchema = z.object({
   EXOTEL_WEBHOOK_USERNAME: z.string().optional(),
   EXOTEL_WEBHOOK_PASSWORD: z.string().optional(),
 
+  // Gmail OAuth and encrypted token storage
+  GMAIL_CLIENT_ID: z.string().optional(),
+  GMAIL_CLIENT_SECRET: z.string().optional(),
+  GMAIL_REDIRECT_URI: z.string().url().optional(),
+  GMAIL_TOKEN_ENCRYPTION_KEY: z.string().optional(),
+
   // Public Webhook Base URL (e.g. ngrok HTTPS URL)
   WEBHOOK_BASE_URL: z.string().optional(),
+
+  // Google Gemini AI
+  GEMINI_API_KEY: z.string().optional(),
+  GEMINI_MODEL: z.string().default('gemini-2.5-flash'),
+  GEMINI_TIMEOUT_MS: z.coerce.number().int().positive().default(25000),
 });
 
 const parsed = envSchema.safeParse(process.env);

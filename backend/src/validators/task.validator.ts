@@ -29,6 +29,7 @@ export const updateTaskSchema = {
 
 export const listTasksSchema = {
   query: z.object({
+    search: z.string().trim().max(200).optional(),
     leadId: z.string().uuid().optional(),
     assignedToId: z.string().uuid().optional(),
     status: z.nativeEnum(TaskStatus).optional(),

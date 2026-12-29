@@ -98,6 +98,21 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
     expect(res.body.data.providerMessageId).toBe(testMessageSid);
     expect(res.body.data.channel).toBe('WHATSAPP');
     expect(res.body.data.direction).toBe('OUTBOUND');
+    expect(spy).toHaveBeenCalledTimes(1);
+
+    const history = await request(app)
+      .get(`/api/v1/communications/lead/${priyaLeadId}`)
+      .set('Authorization', `Bearer ${horizonAgentToken}`);
+    const activityInbox = await request(app)
+      .get('/api/v1/communications/inbox?channel=ACTIVITY&limit=100')
+      .set('Authorization', `Bearer ${horizonAgentToken}`);
+    const communication = history.body.data.find((item: any) => item.kind === 'COMMUNICATION' && item.providerMessageId === testMessageSid);
+    const activity = activityInbox.body.data.find((item: any) => item.kind === 'ACTIVITY' && item.metadata?.providerMessageId === testMessageSid);
+    expect(communication).toBeDefined();
+    expect(activity?.linkedCommunicationId).toBe(communication.id);
+    const visibleConversationItems = history.body.data.filter((item: any) => item.kind !== 'ACTIVITY' || !item.linkedCommunicationId);
+    expect(visibleConversationItems.filter((item: any) => item.providerMessageId === testMessageSid)).toHaveLength(1);
+    expect(visibleConversationItems.filter((item: any) => item.kind === 'ACTIVITY' && item.linkedCommunicationId === communication.id)).toHaveLength(0);
     spy.mockRestore();
   });
 
@@ -153,6 +168,20 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
       where: { providerMessageId: testInboundSid },
     });
     expect(count).toBe(1);
+
+    const inboundCommunication = await prisma.communication.findFirst({ where: { providerMessageId: testInboundSid } });
+    expect(inboundCommunication).toBeDefined();
+    const history = await request(app)
+      .get(`/api/v1/communications/lead/${inboundCommunication!.leadId}`)
+      .set('Authorization', `Bearer ${horizonAgentToken}`);
+    const activityInbox = await request(app)
+      .get('/api/v1/communications/inbox?channel=ACTIVITY&limit=100')
+      .set('Authorization', `Bearer ${horizonAgentToken}`);
+    const inboundActivity = activityInbox.body.data.find((item: any) => item.kind === 'ACTIVITY' && item.metadata?.providerMessageId === testInboundSid);
+    expect(inboundActivity?.linkedCommunicationId).toBe(inboundCommunication!.id);
+    const visibleConversationItems = history.body.data.filter((item: any) => item.kind !== 'ACTIVITY' || !item.linkedCommunicationId);
+    expect(visibleConversationItems.filter((item: any) => item.providerMessageId === testInboundSid)).toHaveLength(1);
+    expect(visibleConversationItems.filter((item: any) => item.kind === 'ACTIVITY' && item.linkedCommunicationId === inboundCommunication!.id)).toHaveLength(0);
   });
 
   it('POST /api/v1/webhooks/whatsapp/status should update delivery status idempotently', async () => {

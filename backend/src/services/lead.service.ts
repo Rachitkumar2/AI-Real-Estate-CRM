@@ -3,14 +3,16 @@ import { prisma } from '../config/prisma';
 import { leadRepository } from '../repositories/lead.repository';
 import { AppError } from '../utils/AppError';
 import { normalizePhone } from '../utils/phone';
+import { filterHiddenGmailActivities, visibleCommunication } from './gmail.visibility';
 
 export const leadService = {
-  async createLead(organizationId: string, actorUserId: string, input: any) {
+  async createLead(organizationId: string, actorUserId: string, input: any, transaction?: Prisma.TransactionClient) {
+    const db = transaction ?? prisma;
     const normalizedPhone = normalizePhone(input.phone);
     const normalizedEmail = input.email ? input.email.trim().toLowerCase() : null;
 
     if (input.ownerId) {
-      const owner = await prisma.user.findFirst({
+      const owner = await db.user.findFirst({
         where: { id: input.ownerId, organizationId },
       });
       if (!owner) {
@@ -21,7 +23,9 @@ export const leadService = {
     const duplicates = await leadRepository.findDuplicates(
       organizationId,
       normalizedPhone,
-      normalizedEmail
+      normalizedEmail,
+      undefined,
+      db,
     );
 
     if (duplicates.length > 0 && !input.allowDuplicate) {
@@ -33,7 +37,7 @@ export const leadService = {
       );
     }
 
-    const lead = await prisma.$transaction(async (tx) => {
+    const persistLead = async (tx: Prisma.TransactionClient) => {
       const created = await tx.lead.create({
         data: {
           organizationId,
@@ -83,9 +87,9 @@ export const leadService = {
       });
 
       return created;
-    });
+    };
 
-    return lead;
+    return transaction ? persistLead(transaction) : prisma.$transaction(persistLead);
   },
 
   async listLeads(organizationId: string, query: any) {
@@ -156,7 +160,7 @@ export const leadService = {
     }
 
     return prisma.lead.update({
-      where: { id },
+      where: { id, organizationId },
       data: {
         ...input,
         ...(normalizedPhone ? { phone: normalizedPhone } : {}),
@@ -320,7 +324,7 @@ export const leadService = {
         include: { user: { select: { id: true, name: true } } },
       }),
       prisma.communication.findMany({
-        where: { organizationId, leadId: id },
+        where: { organizationId, leadId: id, ...visibleCommunication },
         include: { user: { select: { id: true, name: true } } },
       }),
       prisma.call.findMany({
@@ -347,8 +351,9 @@ export const leadService = {
       }),
     ]);
 
+    const visibleActivities = await filterHiddenGmailActivities(organizationId, activities);
     const timeline = [
-      ...activities.map((a) => ({ kind: 'ACTIVITY' as const, timestamp: a.createdAt, data: a })),
+      ...visibleActivities.map((a) => ({ kind: 'ACTIVITY' as const, timestamp: a.createdAt, data: a })),
       ...communications.map((c) => ({
         kind: 'COMMUNICATION' as const,
         timestamp: c.sentAt ?? c.createdAt,

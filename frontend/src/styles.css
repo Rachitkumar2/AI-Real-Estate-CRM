@@ -11,3 +11,6 @@ button { cursor: pointer; }
 .page-title { @apply mt-1 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl; }
 .section-title { @apply mt-1 text-lg font-semibold tracking-tight text-slate-900; }
 .section-kicker, .eyebrow { @apply text-xs font-semibold uppercase tracking-[0.16em] text-teal-700; }
+:is(.task-workspace, .visit-workspace) .button-secondary { @apply inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-teal-600 disabled:cursor-not-allowed disabled:opacity-50; }
+:is(.task-workspace, .visit-workspace) .badge { @apply inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700; }
+:is(.task-workspace, .visit-workspace) .badge-red { @apply bg-rose-50 text-rose-700; }

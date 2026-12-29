@@ -2,6 +2,19 @@ import { ActivityType, Prisma, TaskStatus } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { AppError } from '../utils/AppError';
 
+const taskScope = (organizationId: string, agentId?: string) => ({
+  organizationId,
+  ...(agentId ? { assignedToId: agentId } : {}),
+});
+
+const taskNotFound = () => new AppError('Task not found', 404, 'TASK_NOT_FOUND');
+
+// An assignment can change between reading a task and writing it.
+const handleScopedUpdateError = (error: unknown): never => {
+  if (error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2025') throw taskNotFound();
+  throw error;
+};
+
 export const taskService = {
   async createTask(organizationId: string, actorUserId: string, input: any) {
     const lead = await prisma.lead.findFirst({
@@ -51,12 +64,25 @@ export const taskService = {
     });
   },
 
-  async listTasks(organizationId: string, query: any) {
+  async listAssignees(organizationId: string) {
+    return prisma.user.findMany({
+      where: { organizationId, isActive: true },
+      select: { id: true, name: true, role: true },
+      orderBy: [{ name: 'asc' }, { id: 'asc' }],
+    });
+  },
+
+  async listTasks(organizationId: string, query: any, agentId?: string) {
     const now = new Date();
     const where: Prisma.TaskWhereInput = {
-      organizationId,
+      ...taskScope(organizationId, agentId),
       ...(query.leadId ? { leadId: query.leadId } : {}),
-      ...(query.assignedToId ? { assignedToId: query.assignedToId } : {}),
+      ...(query.assignedToId ? { AND: [{ assignedToId: query.assignedToId }] } : {}),
+      ...(query.search ? { OR: [
+        { title: { contains: query.search, mode: 'insensitive' } },
+        { description: { contains: query.search, mode: 'insensitive' } },
+        { lead: { fullName: { contains: query.search, mode: 'insensitive' } } },
+      ] } : {}),
       ...(query.status ? { status: query.status } : {}),
       ...(query.priority ? { priority: query.priority } : {}),
       ...(query.filter === 'upcoming'
@@ -73,7 +99,7 @@ export const taskService = {
         where,
         skip,
         take: query.limit,
-        orderBy: { dueAt: query.sortOrder },
+        orderBy: [{ dueAt: query.sortOrder }, { id: 'asc' }],
         include: {
           lead: { select: { id: true, fullName: true, phone: true } },
           assignedTo: { select: { id: true, name: true, email: true } },
@@ -93,9 +119,9 @@ export const taskService = {
     };
   },
 
-  async getTaskById(organizationId: string, id: string) {
+  async getTaskById(organizationId: string, id: string, agentId?: string) {
     const task = await prisma.task.findFirst({
-      where: { id, organizationId },
+      where: { id, ...taskScope(organizationId, agentId) },
       include: {
         lead: { select: { id: true, fullName: true, phone: true } },
         assignedTo: { select: { id: true, name: true, email: true } },
@@ -107,9 +133,10 @@ export const taskService = {
     return task;
   },
 
-  async updateTask(organizationId: string, id: string, actorUserId: string, input: any) {
+  async updateTask(organizationId: string, id: string, actorUserId: string, input: any, agentId?: string) {
+    const where = { id, ...taskScope(organizationId, agentId) };
     const existing = await prisma.task.findFirst({
-      where: { id, organizationId },
+      where,
     });
     if (!existing) {
       throw new AppError('Task not found', 404, 'TASK_NOT_FOUND');
@@ -117,11 +144,11 @@ export const taskService = {
 
     return prisma.$transaction(async (tx) => {
       const updated = await tx.task.update({
-        where: { id },
+        where,
         data: {
           ...input,
-          ...(input.status === TaskStatus.COMPLETED && !existing.completedAt
-            ? { completedAt: new Date() }
+          ...(input.status
+            ? { completedAt: input.status === TaskStatus.COMPLETED ? existing.completedAt ?? new Date() : null }
             : {}),
         },
         include: {
@@ -142,12 +169,13 @@ export const taskService = {
       });
 
       return updated;
-    });
+    }).catch(handleScopedUpdateError);
   },
 
-  async completeTask(organizationId: string, id: string, actorUserId: string) {
+  async completeTask(organizationId: string, id: string, actorUserId: string, agentId?: string) {
+    const where = { id, ...taskScope(organizationId, agentId) };
     const existing = await prisma.task.findFirst({
-      where: { id, organizationId },
+      where,
     });
     if (!existing) {
       throw new AppError('Task not found', 404, 'TASK_NOT_FOUND');
@@ -155,7 +183,7 @@ export const taskService = {
 
     return prisma.$transaction(async (tx) => {
       const completed = await tx.task.update({
-        where: { id },
+        where,
         data: {
           status: TaskStatus.COMPLETED,
           completedAt: new Date(),
@@ -178,7 +206,7 @@ export const taskService = {
       });
 
       return completed;
-    });
+    }).catch(handleScopedUpdateError);
   },
 
   async assignTask(

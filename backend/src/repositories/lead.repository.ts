@@ -2,13 +2,16 @@ import { Prisma, LeadStage } from '@prisma/client';
 import { prisma } from '../config/prisma';
 
 export const leadRepository = {
-  async findDuplicates(organizationId: string, phone: string, email?: string | null, excludeId?: string) {
+  async findDuplicates(
+    organizationId: string, phone: string, email?: string | null, excludeId?: string,
+    db: Prisma.TransactionClient = prisma,
+  ) {
     const orConditions: Prisma.LeadWhereInput[] = [{ phone }];
     if (email) {
       orConditions.push({ email: { equals: email, mode: 'insensitive' } });
     }
 
-    return prisma.lead.findMany({
+    return db.lead.findMany({
       where: {
         organizationId,
         ...(excludeId ? { id: { not: excludeId } } : {}),
@@ -73,6 +76,16 @@ export const leadRepository = {
   ) {
     const where: Prisma.LeadWhereInput = {
       organizationId,
+      // Honor the historical noise marker only for imported Gmail records with no customer-channel evidence.
+      NOT: {
+        source: 'EMAIL',
+        tags: { has: 'gmail-noise' },
+        communications: {
+          some: { organizationId, provider: 'gmail', direction: 'INBOUND' },
+          none: { organizationId, OR: [{ provider: { not: 'gmail' } }, { gmailRelevance: 'RELEVANT' }] },
+        },
+        calls: { none: { organizationId } },
+      },
       ...(filters.ownerId ? { ownerId: filters.ownerId } : {}),
       ...(filters.source ? { source: filters.source } : {}),
       ...(filters.stage ? { stage: filters.stage } : {}),

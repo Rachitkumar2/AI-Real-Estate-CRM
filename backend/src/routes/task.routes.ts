@@ -15,12 +15,13 @@ const router = Router();
 
 router.use(authenticate);
 
-router.post('/', validate(createTaskSchema), taskController.create);
+router.post('/', requireRole(UserRole.MANAGER), validate(createTaskSchema), taskController.create);
 router.get('/', validate(listTasksSchema), taskController.list);
+router.get('/assignees', requireRole(UserRole.MANAGER), taskController.listAssignees);
 router.get('/:id', validate(taskIdParamSchema), taskController.getById);
 router.patch('/:id', validate(updateTaskSchema), taskController.update);
 router.patch('/:id/complete', validate(taskIdParamSchema), taskController.complete);
-router.patch('/:id/assign', validate(assignTaskSchema), taskController.assign);
+router.patch('/:id/assign', requireRole(UserRole.MANAGER), validate(assignTaskSchema), taskController.assign);
 router.delete('/:id', requireRole(UserRole.MANAGER), validate(taskIdParamSchema), taskController.remove);
 
 export default router;

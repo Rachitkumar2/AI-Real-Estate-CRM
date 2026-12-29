@@ -1,5 +1,8 @@
 import { Request, Response, NextFunction } from 'express';
 import { siteVisitService } from '../services/siteVisit.service';
+import type { AuthUser } from '../types/express';
+
+const agentScope = (user: AuthUser) => user.role === 'AGENT' ? user.userId : undefined;
 
 export const siteVisitController = {
   async create(req: Request, res: Response, next: NextFunction): Promise<void> {
@@ -17,8 +20,8 @@ export const siteVisitController = {
 
   async list(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
-      const result = await siteVisitService.listSiteVisits(req.user!.organizationId, req.query);
-      res.status(200).json({ success: true, data: result.items, pagination: result.pagination });
+      const result = await siteVisitService.listSiteVisits(req.user!.organizationId, req.query, agentScope(req.user!));
+      res.status(200).json({ success: true, data: result.items, pagination: result.pagination, summary: result.summary });
     } catch (err) {
       next(err);
     }
@@ -28,7 +31,8 @@ export const siteVisitController = {
     try {
       const visit = await siteVisitService.getSiteVisitById(
         req.user!.organizationId,
-        String(req.params.id)
+        String(req.params.id),
+        agentScope(req.user!)
       );
       res.status(200).json({ success: true, data: visit });
     } catch (err) {
@@ -42,7 +46,8 @@ export const siteVisitController = {
         req.user!.organizationId,
         String(req.params.id),
         req.user!.userId,
-        req.body
+        req.body,
+        agentScope(req.user!)
       );
       res.status(200).json({ success: true, data: visit });
     } catch (err) {
