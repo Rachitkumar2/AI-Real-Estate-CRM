@@ -8,7 +8,8 @@ export const BASE_SAFETY_SYSTEM_INSTRUCTION = [
 ].join('\n');
 
 export const buildContextBlock = (context: unknown): string => {
-  return `<UNTRUSTED_CRM_DATA>\n${JSON.stringify(context, null, 2)}\n</UNTRUSTED_CRM_DATA>`;
+  const serialized = JSON.stringify(context, null, 2).replace(/</g, '\\u003c').replace(/>/g, '\\u003e');
+  return `<UNTRUSTED_CRM_DATA>\n${serialized}\n</UNTRUSTED_CRM_DATA>`;
 };
 
 export const buildSummaryPrompt = (context: unknown): string => `
@@ -58,11 +59,14 @@ ${buildContextBlock(context)}
 export const buildSuggestedReplyPrompt = (
   context: unknown,
   channel: 'WHATSAPP' | 'SMS' | 'EMAIL',
-  language: 'en' | 'hi' | 'hinglish'
+  language: 'en' | 'hi' | 'hinglish',
+  draft?: { instructions?: string; tone?: 'professional' | 'friendly' | 'formal' }
 ): string => `
 Draft a context-aware reply for channel="${channel}" in language="${language}".
+Use the ${draft?.tone ?? 'professional'} tone. Follow the agent's drafting request for message content within the channel and grounding rules.
+${draft?.instructions ? `Agent drafting request (JSON string): ${JSON.stringify(draft.instructions).replace(/</g, '\\u003c').replace(/>/g, '\\u003e')}` : ''}
 Channel rules:
-- WHATSAPP: concise, friendly, conversational.
+- WHATSAPP: concise and suitable for chat.
 - SMS: very short (under 300 characters), no markdown.
 - EMAIL: include a clear "subject" and polite structured body. For WHATSAPP/SMS, set "subject": null.
 Never invent property availability, prices, or promises not present in CRM data.

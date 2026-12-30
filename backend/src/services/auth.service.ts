@@ -1,10 +1,15 @@
 import bcrypt from 'bcrypt';
+import { randomUUID } from 'node:crypto';
 import jwt, { SignOptions } from 'jsonwebtoken';
 import { UserRole } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { env } from '../config/env';
 import { AppError } from '../utils/AppError';
 import { normalizePhone } from '../utils/phone';
+import { hashPassword } from '../utils/password';
+import { compareRefreshToken, hashRefreshToken, readSession } from '../utils/authSession';
+import type { AuthUser } from '../types/express';
+import type { ChangePasswordInput } from '../validators/settings.validator';
 
 interface TokenPair {
   accessToken: string;
@@ -16,17 +21,17 @@ const signTokens = (payload: {
   organizationId: string;
   role: UserRole;
   email: string;
-}): TokenPair => {
+}, sessionId: string): TokenPair => {
   const accessToken = jwt.sign(
-    { ...payload, type: 'access' },
+    { ...payload, type: 'access', sessionId },
     env.JWT_ACCESS_SECRET,
     { expiresIn: env.JWT_ACCESS_EXPIRES_IN } as SignOptions
   );
 
   const refreshToken = jwt.sign(
-    { ...payload, type: 'refresh' },
+    { ...payload, type: 'refresh', sessionId },
     env.JWT_REFRESH_SECRET,
-    { expiresIn: env.JWT_REFRESH_EXPIRES_IN } as SignOptions
+    { expiresIn: env.JWT_REFRESH_EXPIRES_IN, jwtid: randomUUID() } as SignOptions
   );
 
   return { accessToken, refreshToken };
@@ -53,7 +58,7 @@ export const authService = {
       throw new AppError('Email is already registered', 409, 'EMAIL_EXISTS');
     }
 
-    const passwordHash = await bcrypt.hash(input.password, 10);
+    const passwordHash = await hashPassword(input.password);
 
     const { organization, user } = await prisma.$transaction(async (tx) => {
       const organization = await tx.organization.create({
@@ -77,14 +82,15 @@ export const authService = {
       return { organization, user };
     });
 
+    const sessionId = randomUUID();
     const tokens = signTokens({
       userId: user.id,
       organizationId: organization.id,
       role: user.role,
       email: user.email,
-    });
+    }, sessionId);
 
-    const refreshTokenHash = await bcrypt.hash(tokens.refreshToken, 10);
+    const refreshTokenHash = await hashRefreshToken(tokens.refreshToken, sessionId);
     await prisma.user.update({
       where: { id: user.id },
       data: { refreshTokenHash },
@@ -124,18 +130,20 @@ export const authService = {
       throw new AppError('Invalid email or password', 401, 'INVALID_CREDENTIALS');
     }
 
+    const sessionId = randomUUID();
     const tokens = signTokens({
       userId: user.id,
       organizationId: user.organizationId,
       role: user.role,
       email: user.email,
-    });
+    }, sessionId);
 
-    const refreshTokenHash = await bcrypt.hash(tokens.refreshToken, 10);
-    await prisma.user.update({
-      where: { id: user.id },
+    const refreshTokenHash = await hashRefreshToken(tokens.refreshToken, sessionId);
+    const saved = await prisma.user.updateMany({
+      where: { id: user.id, isActive: true, passwordHash: user.passwordHash },
       data: { refreshTokenHash },
     });
+    if (!saved.count) throw new AppError('Invalid email or password', 401, 'INVALID_CREDENTIALS');
 
     return {
       user: {
@@ -176,23 +184,25 @@ export const authService = {
       throw new AppError('Session expired. Please log in again.', 401, 'SESSION_EXPIRED');
     }
 
-    const isMatch = await bcrypt.compare(refreshToken, user.refreshTokenHash);
+    const isMatch = await compareRefreshToken(refreshToken, user.refreshTokenHash);
     if (!isMatch) {
       throw new AppError('Refresh token revoked or invalid', 401, 'INVALID_REFRESH_TOKEN');
     }
 
+    const sessionId = readSession(user.refreshTokenHash).id ?? randomUUID();
     const tokens = signTokens({
       userId: user.id,
       organizationId: user.organizationId,
       role: user.role,
       email: user.email,
-    });
+    }, sessionId);
 
-    const newRefreshTokenHash = await bcrypt.hash(tokens.refreshToken, 10);
-    await prisma.user.update({
-      where: { id: user.id },
+    const newRefreshTokenHash = await hashRefreshToken(tokens.refreshToken, sessionId);
+    const saved = await prisma.user.updateMany({
+      where: { id: user.id, isActive: true, refreshTokenHash: user.refreshTokenHash },
       data: { refreshTokenHash: newRefreshTokenHash },
     });
+    if (!saved.count) throw new AppError('Session expired. Please log in again.', 401, 'SESSION_EXPIRED');
 
     return tokens;
   },
@@ -204,9 +214,34 @@ export const authService = {
     });
   },
 
-  async getMe(userId: string) {
+  async changeAgentPassword({ userId, organizationId }: AuthUser, input: ChangePasswordInput) {
+    const account = { id: userId, organizationId, role: UserRole.AGENT, isActive: true };
+    let changed: number;
+    try {
+      const user = await prisma.user.findFirst({ where: account, select: { passwordHash: true } });
+      if (!user || !(await bcrypt.compare(input.currentPassword, user.passwordHash))) {
+        throw new AppError('Current password is incorrect', 400, 'INCORRECT_CURRENT_PASSWORD');
+      }
+
+      const passwordHash = await hashPassword(input.newPassword);
+      const result = await prisma.user.updateMany({
+        where: { ...account, passwordHash: user.passwordHash },
+        data: { passwordHash, refreshTokenHash: null },
+      });
+      changed = result.count;
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError('Unable to change password', 500, 'PASSWORD_CHANGE_FAILED');
+    }
+
+    if (!changed) {
+      throw new AppError('Account changed during this request. Sign in again and retry.', 409, 'ACCOUNT_CHANGED');
+    }
+  },
+
+  async getMe(userId: string, organizationId: string) {
     const user = await prisma.user.findUnique({
-      where: { id: userId },
+      where: { id: userId, organizationId },
       select: {
         id: true,
         name: true,

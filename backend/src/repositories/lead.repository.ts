@@ -6,7 +6,7 @@ export const leadRepository = {
     organizationId: string, phone: string, email?: string | null, excludeId?: string,
     db: Prisma.TransactionClient = prisma,
   ) {
-    const orConditions: Prisma.LeadWhereInput[] = [{ phone }];
+    const orConditions: Prisma.LeadWhereInput[] = phone ? [{ phone }] : [];
     if (email) {
       orConditions.push({ email: { equals: email, mode: 'insensitive' } });
     }
@@ -69,11 +69,18 @@ export const leadRepository = {
       stage?: LeadStage;
       priority?: any;
       location?: string;
+      locationExact?: 'true';
+      locationMissing?: 'true';
+      propertyId?: string;
+      startDate?: Date;
+      endDate?: Date;
       dueBefore?: Date;
       dueAfter?: Date;
     },
     pagination: { page: number; limit: number; sortBy: string; sortOrder: 'asc' | 'desc' }
   ) {
+    const search = filters.search;
+    const phoneSearch = search && /^[+\d()\s.-]+$/.test(search) ? search.replace(/\D/g, '') || search : search;
     const where: Prisma.LeadWhereInput = {
       organizationId,
       // Honor the historical noise marker only for imported Gmail records with no customer-channel evidence.
@@ -91,8 +98,16 @@ export const leadRepository = {
       ...(filters.stage ? { stage: filters.stage } : {}),
       ...(filters.priority ? { priority: filters.priority } : {}),
       ...(filters.location
-        ? { location: { contains: filters.location, mode: 'insensitive' } }
+        ? { location: { ...(filters.locationExact ? { equals: filters.location } : { contains: filters.location }), mode: 'insensitive' } }
         : {}),
+      ...(filters.startDate || filters.endDate ? { createdAt: { gte: filters.startDate, lte: filters.endDate } } : {}),
+      AND: [
+        ...(filters.propertyId ? [{ OR: [
+          { properties: { some: { propertyId: filters.propertyId } } },
+          { siteVisits: { some: { propertyId: filters.propertyId } } },
+        ] }] : []),
+        ...(filters.locationMissing ? [{ OR: [{ location: null }, { location: '' }] }] : []),
+      ],
       ...((filters.dueBefore || filters.dueAfter)
         ? {
             nextFollowUpAt: {
@@ -101,12 +116,12 @@ export const leadRepository = {
             },
           }
         : {}),
-      ...(filters.search
+      ...(search
         ? {
             OR: [
-              { fullName: { contains: filters.search, mode: 'insensitive' } },
-              { phone: { contains: filters.search } },
-              { email: { contains: filters.search, mode: 'insensitive' } },
+              { fullName: { contains: search, mode: 'insensitive' } },
+              { phone: { contains: phoneSearch } },
+              { email: { contains: search, mode: 'insensitive' } },
             ],
           }
         : {}),
@@ -119,7 +134,7 @@ export const leadRepository = {
         where,
         skip,
         take: pagination.limit,
-        orderBy: { [pagination.sortBy]: pagination.sortOrder },
+        orderBy: [{ [pagination.sortBy]: pagination.sortOrder }, { id: 'asc' }],
         include: {
           owner: { select: { id: true, name: true, email: true, role: true } },
         },

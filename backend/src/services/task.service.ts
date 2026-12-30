@@ -57,6 +57,7 @@ export const taskService = {
           type: ActivityType.TASK,
           title: 'Follow-up task created',
           description: `${task.title} (due ${task.dueAt.toISOString()})`,
+          metadata: { taskId: task.id },
         },
       });
 
@@ -165,6 +166,7 @@ export const taskService = {
           type: ActivityType.TASK,
           title: 'Task updated',
           description: `Task "${updated.title}" updated (status: ${updated.status})`,
+          metadata: { taskId: updated.id },
         },
       });
 
@@ -202,6 +204,7 @@ export const taskService = {
           type: ActivityType.TASK,
           title: 'Task completed',
           description: `Completed task: ${completed.title}`,
+          metadata: { taskId: completed.id },
         },
       });
 
@@ -245,6 +248,7 @@ export const taskService = {
           type: ActivityType.TASK,
           title: 'Task reassigned',
           description: `Task "${updated.title}" reassigned to ${assignee.name}`,
+          metadata: { taskId: updated.id },
         },
       });
 

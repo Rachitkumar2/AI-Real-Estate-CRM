@@ -3,11 +3,12 @@ import { dashboardService } from '../services/dashboard.service';
 import { DashboardFilterInput } from '../repositories/dashboard.repository';
 
 const parseFilters = (query: Record<string, any>): DashboardFilterInput => ({
-  startDate: query.startDate ? new Date(String(query.startDate)) : undefined,
-  endDate: query.endDate ? new Date(String(query.endDate)) : undefined,
+  startDate: query.startDate,
+  endDate: query.endDate,
   ownerId: query.ownerId ? String(query.ownerId) : undefined,
   source: query.source || undefined,
   location: query.location ? String(query.location) : undefined,
+  propertyId: query.propertyId ? String(query.propertyId) : undefined,
 });
 
 export const dashboardController = {

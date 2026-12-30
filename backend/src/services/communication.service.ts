@@ -1,17 +1,21 @@
-import { CommunicationChannel, Prisma } from '@prisma/client';
+import { CommunicationChannel, type Prisma } from '@prisma/client';
 import { prisma } from '../config/prisma';
+import { logger } from '../config/logger';
 import { AppError } from '../utils/AppError';
 import { twilioWhatsAppAdapter } from '../integrations/whatsapp/twilioWhatsapp.adapter';
 import { twilioSmsAdapter } from '../integrations/sms/twilioSms.adapter';
 import { exotelAdapter } from '../integrations/telephony/exotel.adapter';
-import { gmailService } from './gmail.service';
-import { filterHiddenGmailActivities, visibleCommunication } from './gmail.visibility';
+import type { InboxQuery, LeadHistoryQuery } from '../validators/communication.validator';
+import { gmailReadScope, gmailService } from './gmail.service';
+import { env } from '../config/env';
+import { visibleCommunication } from './gmail.visibility';
+import { canViewWorkActivity } from './lead.service';
 
 type InboxItem = {
   kind: 'COMMUNICATION' | 'CALL' | 'ACTIVITY';
   id: string;
-  lead?: { id: string; fullName: string; phone: string | null; email: string | null } | null;
-  channel: string;
+  lead: { id: string; fullName: string; phone: string | null; email: string | null; priority?: string; nextFollowUpAt?: Date | null } | null;
+  channel: NonNullable<LeadHistoryQuery['channel']>;
   direction?: string;
   status?: string;
   provider?: string;
@@ -19,89 +23,208 @@ type InboxItem = {
   threadId?: string | null;
   subject?: string | null;
   body?: string | null;
+  mediaUrl?: string | null;
   fromAddress?: string | null;
   toAddress?: string | null;
   timestamp: Date | string;
   durationSeconds?: number | null;
-  recording?: unknown;
+  recording?: { id: string; status: string; durationSeconds: number | null; consentObtained: boolean } | null;
   type?: string;
-  metadata?: Prisma.JsonValue | null;
-  linkedCommunicationId?: string | null;
   conversationKey?: string;
+  receivedAt?: Date;
+  unreadCount?: number;
+  isAmbiguousMatch?: boolean;
 };
 
-const timestampValue = (value: Date | string): number => new Date(value).getTime();
+const messageChannels = [CommunicationChannel.WHATSAPP, CommunicationChannel.SMS, CommunicationChannel.EMAIL];
+const communicationAuditTypes = ['WHATSAPP', 'SMS', 'EMAIL', 'CALL'] as const;
+const leadFields = { id: true, fullName: true, phone: true, email: true, priority: true, nextFollowUpAt: true };
+const unresolvedInbound = { direction: 'INBOUND', leadId: null, isAmbiguousMatch: true, ...visibleCommunication } as const;
 
-const communicationKey = (item: InboxItem): string => {
-  const leadId = item.lead?.id ?? 'unlinked';
-  const thread = item.threadId || 'default';
-  return `${item.channel}:${leadId}:${thread}`;
+function matchingLeadContacts(message: { organizationId: string; channel: CommunicationChannel; fromAddress: string | null; provider: string; threadId: string | null }) {
+  const matches: Prisma.LeadWhereInput[] = [];
+  if (message.fromAddress) {
+    matches.push(message.channel === 'EMAIL'
+      ? { email: { equals: message.fromAddress, mode: 'insensitive' } }
+      : { phone: message.fromAddress });
+  }
+  if (message.channel === 'EMAIL' && message.threadId) {
+    matches.push({ communications: { some: {
+      organizationId: message.organizationId, channel: 'EMAIL', provider: message.provider, threadId: message.threadId,
+      ...visibleCommunication,
+    } } });
+  }
+  return matches;
+}
+const timestamp = (item: InboxItem) => new Date(item.timestamp).getTime();
+const conversationKey = (item: InboxItem) => {
+  const contact = item.lead?.id ?? `unlinked:${item.id}`;
+  return `${item.channel}:${contact}`;
 };
 
-const stableSortNewest = <T extends { timestamp: Date | string; stableOrder: number }>(items: T[]): T[] =>
-  items.sort((left, right) => timestampValue(right.timestamp) - timestampValue(left.timestamp) || left.stableOrder - right.stableOrder);
+function matchesSearch(item: InboxItem, search: string) {
+  const values = [item.lead?.fullName, item.lead?.email, item.lead?.phone, item.subject, item.body, item.fromAddress, item.toAddress];
+  const words = search.toLowerCase().split(/\s+/);
+  if (words.every((word) => values.some((value) => value?.toLowerCase().includes(word)))) return true;
+  if (!/^[+\d()\s-]+$/.test(search)) return false;
+  const digits = search.replace(/\D/g, '');
+  return !!digits && [item.lead?.phone, item.fromAddress, item.toAddress].some((value) => value?.replace(/\D/g, '').includes(digits));
+}
 
-/** Builds one left-panel conversation row per lead/channel/thread. */
-export const buildConversationSummaries = (items: InboxItem[]): InboxItem[] => {
-  const communicationsById = new Map(items.filter((item) => item.kind === 'COMMUNICATION').map((item) => [item.id, item]));
-  const groups = new Map<string, { communication?: InboxItem; activity?: InboxItem; call?: InboxItem; firstOrder: number }>();
+export function buildConversationSummaries(items: InboxItem[], search = '', cursors?: Map<string, Date>): InboxItem[] {
+  const latest = new Map<string, InboxItem>();
+  const searchable = new Set<string>();
+  const unread = new Map<string, number>();
 
-  items.forEach((item, index) => {
-    const linkedCommunication = item.kind === 'ACTIVITY' && item.linkedCommunicationId ? communicationsById.get(item.linkedCommunicationId) : undefined;
-    const key = linkedCommunication ? communicationKey(linkedCommunication) : item.kind === 'ACTIVITY' ? `ACTIVITY:${item.lead?.id ?? item.id}` : communicationKey(item);
-    const group = groups.get(key) ?? { firstOrder: index };
-    if (item.kind === 'COMMUNICATION' && (!group.communication || timestampValue(item.timestamp) > timestampValue(group.communication.timestamp))) group.communication = item;
-    if (item.kind === 'CALL' && (!group.call || timestampValue(item.timestamp) > timestampValue(group.call.timestamp))) group.call = item;
-    if (item.kind === 'ACTIVITY' && (!group.activity || timestampValue(item.timestamp) > timestampValue(group.activity.timestamp))) group.activity = item;
-    groups.set(key, group);
-  });
+  for (const item of items) {
+    const key = conversationKey(item);
+    const existing = latest.get(key);
+    if (!existing || timestamp(item) > timestamp(existing)) latest.set(key, item);
+    if (!search || matchesSearch(item, search)) searchable.add(key);
+    if (cursors && item.direction === 'INBOUND' && item.receivedAt && item.receivedAt.getTime() > (cursors.get(key)?.getTime() ?? 0)) {
+      unread.set(key, (unread.get(key) ?? 0) + 1);
+    }
+  }
 
-  const summaries = [...groups.entries()].filter(([, group]) => group.communication || group.call).map(([key, group]) => {
-    // A message/call is authoritative for recency. Activities are only a fallback for activity-only conversations.
-    const latest = group.communication ?? group.call ?? group.activity!;
-    return { ...latest, conversationKey: key, stableOrder: group.firstOrder };
-  });
-  return stableSortNewest(summaries).map(({ stableOrder: _stableOrder, ...item }) => item);
-};
+  return [...latest.entries()]
+    .filter(([key]) => searchable.has(key))
+    .map(([key, item]) => ({ ...item, conversationKey: key, ...(cursors ? { unreadCount: unread.get(key) ?? 0 } : {}) }))
+    .sort((left, right) => timestamp(right) - timestamp(left));
+}
+
+async function getEvents(organizationId: string, scope: LeadHistoryQuery & { leadId?: string }, agentId?: string) {
+  const { channel, leadId } = scope;
+  const where = { organizationId, ...(leadId ? { leadId } : {}) };
+  const workScope = { ...where, assignedToId: agentId };
+  const includeMessages = channel !== 'CALL' && channel !== 'ACTIVITY';
+  const includeActivities = !channel || channel === 'ACTIVITY';
+  const includeCalls = !channel || channel === 'CALL';
+  const [messages, calls, activities, tasks, visits] = await Promise.all([
+    includeMessages ? prisma.communication.findMany({
+      where: { ...where, ...visibleCommunication,
+        channel: channel ? channel as (typeof messageChannels)[number] : { in: messageChannels } },
+      include: { lead: { select: leadFields } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }],
+      take: 500,
+    }) : [],
+    includeCalls ? prisma.call.findMany({
+      where, include: { lead: { select: leadFields }, recording: { select: { id: true, status: true, durationSeconds: true, consentObtained: true } } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 500,
+    }) : [],
+    includeActivities ? prisma.activity.findMany({
+      where: { ...where, type: { notIn: [...communicationAuditTypes] } },
+      include: { lead: { select: leadFields } },
+      orderBy: [{ createdAt: 'desc' }, { id: 'desc' }], take: 500,
+    }) : [],
+    includeActivities && agentId ? prisma.task.findMany({ where: workScope, select: { id: true } }) : [],
+    includeActivities && agentId ? prisma.siteVisit.findMany({ where: workScope, select: { id: true } }) : [],
+  ]);
+
+  const taskIds = new Set(tasks.map(({ id }) => id));
+  const visitIds = new Set(visits.map(({ id }) => id));
+  const items: InboxItem[] = [
+    ...messages.map((item) => ({
+      kind: 'COMMUNICATION' as const, id: item.id, lead: item.lead, channel: item.channel,
+      direction: item.direction, status: item.status, provider: item.provider,
+      providerMessageId: item.providerMessageId, threadId: item.threadId, subject: item.subject, body: item.body,
+      mediaUrl: item.mediaUrl,
+      fromAddress: item.fromAddress, toAddress: item.toAddress, timestamp: item.sentAt ?? item.createdAt,
+      receivedAt: item.createdAt, isAmbiguousMatch: item.isAmbiguousMatch,
+    })),
+    ...calls.map((item) => ({
+      kind: 'CALL' as const, id: item.id, lead: item.lead, channel: 'CALL' as const, direction: item.direction,
+      status: item.status, provider: item.provider, fromAddress: item.fromNumber, toAddress: item.toNumber,
+      durationSeconds: item.durationSeconds, recording: item.recording, body: item.notes, timestamp: item.startedAt ?? item.createdAt,
+    })),
+    ...activities.filter((item) => canViewWorkActivity(item, agentId, taskIds, visitIds)).map((item) => ({
+      kind: 'ACTIVITY' as const, id: item.id, lead: item.lead, channel: 'ACTIVITY' as const, type: item.type,
+      subject: item.title, body: item.description, timestamp: item.createdAt,
+    })),
+  ];
+  return items;
+}
 
 export const communicationService = {
   async capabilities(organizationId: string) {
-    const gmailConnection = await prisma.gmailConnection.findUnique({ where: { organizationId }, select: { emailAddress: true } });
-    return { whatsappConfigured: twilioWhatsAppAdapter.isConfigured(), smsConfigured: twilioSmsAdapter.isConfigured(), exotelConfigured: exotelAdapter.isConfigured(), gmailConfigured: gmailService.isConfigured(), gmailConnected: Boolean(gmailConnection), gmailAddress: gmailConnection?.emailAddress ?? null };
+    const gmailConfigured = gmailService.isConfigured();
+    const connection = gmailConfigured ? await gmailService.getConnection(organizationId).catch((err: unknown) => {
+      logger.warn({ err, organizationId }, 'Unable to check Gmail connection status');
+      return undefined;
+    }) : null;
+    return {
+      whatsappConfigured: twilioWhatsAppAdapter.isConfigured(),
+      smsConfigured: twilioSmsAdapter.isConfigured(),
+      exotelConfigured: exotelAdapter.isConfigured(),
+      gmailConfigured,
+      gmailConnected: Boolean(connection),
+      gmailAddress: connection?.emailAddress ?? null,
+      gmailStatusUnavailable: connection === undefined,
+      ...(env.GMAIL_SYNC_LABEL ? { gmailSyncEnabled: true, gmailSyncAuthorized: Boolean(connection?.scope?.split(/\s+/).includes(gmailReadScope)) } : {}),
+    };
   },
 
-  async inbox(organizationId: string, query: { channel?: string; leadId?: string; search?: string; page: number; limit: number; summarize?: boolean }) {
-    const channel = query.channel && query.channel !== 'ALL' && query.channel !== 'ACTIVITY' ? query.channel as CommunicationChannel : undefined;
-    const search = query.search?.trim();
-    const communicationWhere: Prisma.CommunicationWhereInput = { organizationId, ...(channel ? { channel } : {}), ...(query.leadId ? { leadId: query.leadId } : {}), ...(search ? { OR: [{ subject: { contains: search, mode: 'insensitive' } }, { body: { contains: search, mode: 'insensitive' } }, { fromAddress: { contains: search, mode: 'insensitive' } }, { toAddress: { contains: search, mode: 'insensitive' } }, { lead: { fullName: { contains: search, mode: 'insensitive' } } }] } : {}) };
-    const [communications, calls, activityCandidates] = await Promise.all([
-      query.channel === 'CALL' ? [] : prisma.communication.findMany({ where: { AND: [communicationWhere, visibleCommunication] }, include: { lead: { select: { id: true, fullName: true, phone: true, email: true } } }, orderBy: { createdAt: 'desc' }, take: 500 }),
-      channel === CommunicationChannel.CALL || !channel ? prisma.call.findMany({ where: { organizationId, ...(query.leadId ? { leadId: query.leadId } : {}), ...(search ? { lead: { fullName: { contains: search, mode: 'insensitive' } } } : {}) }, include: { lead: { select: { id: true, fullName: true, phone: true, email: true } }, recording: { select: { id: true, status: true, durationSeconds: true, consentObtained: true } } }, orderBy: { createdAt: 'desc' }, take: 500 }) : [],
-      query.channel === 'ACTIVITY' || !channel ? prisma.activity.findMany({ where: { organizationId, ...(query.leadId ? { leadId: query.leadId } : {}), ...(search ? { OR: [{ title: { contains: search, mode: 'insensitive' } }, { description: { contains: search, mode: 'insensitive' } }, { lead: { fullName: { contains: search, mode: 'insensitive' } } }] } : {}) }, include: { lead: { select: { id: true, fullName: true, phone: true, email: true } } }, orderBy: { createdAt: 'desc' }, take: 500 }) : [],
-    ]);
-
-    const activities = await filterHiddenGmailActivities(organizationId, activityCandidates);
-    const communicationIdsByProviderMessageId = new Map((communications as any[]).filter((item) => item.providerMessageId).map((item) => [String(item.providerMessageId), item.id]));
-    const rawItems = [
-      ...(communications as any[]).map((item) => ({ kind: 'COMMUNICATION', id: item.id, lead: item.lead, channel: item.channel, direction: item.direction, status: item.status, provider: item.provider, providerMessageId: item.providerMessageId, threadId: item.threadId, subject: item.subject, body: item.body, fromAddress: item.fromAddress, toAddress: item.toAddress, isAmbiguousMatch: item.isAmbiguousMatch, timestamp: item.sentAt ?? item.createdAt })),
-      ...(calls as any[]).map((item) => ({ kind: 'CALL', id: item.id, lead: item.lead, channel: 'CALL', direction: item.direction, status: item.status, provider: item.provider, fromAddress: item.fromNumber, toAddress: item.toNumber, durationSeconds: item.durationSeconds, recording: item.recording, timestamp: item.startedAt ?? item.createdAt })),
-      ...(activities as any[]).map((item) => {
-        const providerMessageId = item.metadata && typeof item.metadata === 'object' && 'providerMessageId' in item.metadata ? String((item.metadata as Record<string, unknown>).providerMessageId) : null;
-        return { kind: 'ACTIVITY', id: item.id, lead: item.lead, channel: 'ACTIVITY', type: item.type, subject: item.title, body: item.description, metadata: item.metadata, linkedCommunicationId: providerMessageId ? communicationIdsByProviderMessageId.get(providerMessageId) ?? null : null, timestamp: item.createdAt };
-      }),
-    ] as InboxItem[];
-
-    const activityOnly = query.channel === 'ACTIVITY';
-    const items = query.summarize === false ? rawItems : activityOnly ? stableSortNewest(rawItems.filter((item) => item.kind === 'ACTIVITY').map((item, index) => ({ ...item, stableOrder: index }))).map(({ stableOrder: _stableOrder, ...item }) => item) : buildConversationSummaries(rawItems);
+  async inbox(organizationId: string, query: InboxQuery, userId: string, agentId?: string) {
+    const channel = query.channel === 'ALL' ? undefined : query.channel;
+    const items = await getEvents(organizationId, { channel, leadId: query.leadId }, agentId);
+    const keys = [...new Set(items.filter((item) => item.direction === 'INBOUND' && item.receivedAt).map(conversationKey))];
+    const saved = keys.length ? await prisma.inboxReadCursor.findMany({ where: { userId, conversationKey: { in: keys } } }) : [];
+    const now = Date.now();
+    const rows = buildConversationSummaries(items, query.search, new Map(saved.map(({ conversationKey, through }) => [conversationKey, through])))
+      .filter((item) => {
+        const due = item.lead?.nextFollowUpAt?.getTime();
+        return (!query.status || item.status === query.status) && (!query.hot || item.lead?.priority === 'HIGH')
+          && (!query.followUp || (due !== undefined && (query.followUp === 'OVERDUE' ? due < now : due >= now)));
+      });
     const start = (query.page - 1) * query.limit;
-    return { items: items.slice(start, start + query.limit), pagination: { page: query.page, limit: query.limit, total: items.length, totalPages: Math.ceil(items.length / query.limit) } };
+    return { items: rows.slice(start, start + query.limit),
+      pagination: { page: query.page, limit: query.limit, total: rows.length, totalPages: Math.ceil(rows.length / query.limit) } };
   },
 
-  async leadHistory(organizationId: string, leadId: string) {
+  async markRead(organizationId: string, userId: string, messageId: string) {
+    const message = await prisma.communication.findFirst({ where: { id: messageId, organizationId, ...visibleCommunication, direction: 'INBOUND' },
+      select: { id: true, channel: true, leadId: true, createdAt: true } });
+    if (!message) throw new AppError('Message not found', 404, 'MESSAGE_NOT_FOUND');
+    const key = `${message.channel}:${message.leadId ?? `unlinked:${message.id}`}`;
+    await prisma.$executeRaw`INSERT INTO "InboxReadCursor" ("userId", "conversationKey", "through")
+      VALUES (${userId}, ${key}, ${message.createdAt}) ON CONFLICT ("userId", "conversationKey") DO UPDATE
+      SET "through" = GREATEST("InboxReadCursor"."through", EXCLUDED."through")`;
+  },
+
+  async ambiguousMessageCandidates(organizationId: string, messageId: string) {
+    const message = await prisma.communication.findFirst({ where: { id: messageId, organizationId, ...unresolvedInbound } });
+    if (!message) throw new AppError('Unlinked message not found', 404, 'MESSAGE_NOT_FOUND');
+    return prisma.lead.findMany({
+      where: { organizationId, OR: matchingLeadContacts(message) },
+      select: { id: true, fullName: true, phone: true, email: true, owner: { select: { name: true } } },
+      orderBy: [{ fullName: 'asc' }, { id: 'asc' }],
+    });
+  },
+
+  async resolveAmbiguousMessage(organizationId: string, userId: string, messageId: string, leadId: string) {
+    return prisma.$transaction(async (tx) => {
+      const message = await tx.communication.findFirst({ where: { id: messageId, organizationId, ...unresolvedInbound } });
+      if (!message) throw new AppError('Unlinked message not found', 404, 'MESSAGE_NOT_FOUND');
+      const lead = await tx.lead.findFirst({ where: { id: leadId, organizationId }, select: { id: true } });
+      if (!lead) throw new AppError('Lead not found', 404, 'LEAD_NOT_FOUND');
+      const match = await tx.lead.findFirst({
+        where: { id: leadId, organizationId, OR: matchingLeadContacts(message) }, select: { id: true },
+      });
+      if (!match) throw new AppError('Select a lead with matching contact details or email thread.', 400, 'INVALID_MESSAGE_MATCH');
+      const updated = await tx.communication.updateMany({ where: { id: messageId, organizationId, leadId: null, isAmbiguousMatch: true },
+        data: { leadId, isAmbiguousMatch: false } });
+      if (!updated.count) throw new AppError('This message has already been reviewed.', 409, 'MESSAGE_ALREADY_LINKED');
+      const contactAt = message.sentAt ?? message.createdAt;
+      await tx.lead.updateMany({ where: { id: leadId, organizationId, OR: [{ lastContactAt: null }, { lastContactAt: { lt: contactAt } }] }, data: { lastContactAt: contactAt } });
+      await tx.activity.create({ data: { organizationId, leadId, userId, type: 'SYSTEM', title: 'Ambiguous inbound message linked', metadata: { communicationId: messageId } } });
+    });
+  },
+
+  async leadHistory(organizationId: string, leadId: string, query: LeadHistoryQuery, agentId?: string) {
     const lead = await prisma.lead.findFirst({ where: { id: leadId, organizationId }, select: { id: true } });
     if (!lead) throw new AppError('Lead not found', 404, 'LEAD_NOT_FOUND');
-    const result = await this.inbox(organizationId, { leadId, page: 1, limit: 500, summarize: false });
-    const messages = result.items.filter((item) => item.kind === 'COMMUNICATION' && ['WHATSAPP', 'SMS', 'EMAIL'].includes(item.channel));
-    return messages.sort((left, right) => timestampValue(left.timestamp) - timestampValue(right.timestamp));
+    const { channel } = query;
+    const items = await getEvents(organizationId, { channel, leadId }, agentId);
+    return items.filter((item) => channel ? item.channel === channel : item.kind === 'COMMUNICATION')
+      .sort((left, right) => timestamp(left) - timestamp(right));
   },
 };

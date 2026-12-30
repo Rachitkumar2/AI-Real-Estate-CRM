@@ -129,10 +129,8 @@ export function AIInsightsPage() {
 
   return (
     <div className="space-y-6">
-      {/* Page Header */}
-      <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+      <header className="workspace-heading">
         <div className="space-y-1.5">
-          <p className="eyebrow">Gemini Intelligence</p>
           <h1 className="page-title">AI Insights</h1>
           <p className="text-sm text-slate-600">
             Review AI-generated recommendations and manage agent approvals.
@@ -152,12 +150,12 @@ export function AIInsightsPage() {
             type="button"
             disabled={loading}
             onClick={() => void load()}
-            className="inline-flex h-10 items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-50"
+            className="button-secondary"
           >
             <RefreshCw size={16} className={loading ? 'animate-spin' : ''} /> Refresh
           </button>
         </div>
-      </div>
+      </header>
 
       {/* Filter Toolbar */}
       <div className="card">

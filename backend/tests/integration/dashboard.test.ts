@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { Prisma } from '@prisma/client';
 import request from 'supertest';
 import { createApp } from '../../src/app';
 import { prisma } from '../../src/config/prisma';
@@ -52,7 +54,8 @@ describe('Dashboard & Analytics APIs', () => {
     expect(res.status).toBe(200);
     const d = res.body.data;
 
-    expect(d.kpis.totalLeads).toBeGreaterThanOrEqual(8);
+    const horizonLeadCount = await prisma.lead.count({ where: { organization: { slug: 'horizon-estates' } } });
+    expect(d.kpis.totalLeads).toBe(horizonLeadCount);
     expect(d.kpis.availableProperties).toBeGreaterThanOrEqual(4);
     expect(d.conversion.formula).toMatch(/Booked leads/);
     expect(d.conversion.conversionRate).toBe(
@@ -114,6 +117,96 @@ describe('Dashboard & Analytics APIs', () => {
     expect(emptyRes.body.data.kpis.totalLeads).toBe(0);
     expect(emptyRes.body.data.kpis.conversionRate).toBe(0);
     expect(emptyRes.body.data.kpis.avgFirstResponseMinutes).toBeNull();
+  });
+
+  it('counts only confirmed first responses for the authorized lead cohort', async () => {
+    const agent = await prisma.user.findUniqueOrThrow({ where: { id: horizonAgentAId }, select: { organizationId: true } });
+    const apex = await prisma.organization.findUniqueOrThrow({ where: { slug: 'apex-realty' }, select: { id: true } });
+    const location = `First response fixture ${randomUUID()}`;
+    const createdAt = new Date('2025-04-01T09:00:00Z');
+    const at = (minutes: number) => new Date(createdAt.getTime() + minutes * 60_000);
+    const createdLeadIds: string[] = [];
+    const createLead = async (name: string, {
+      organizationId = agent.organizationId, ownerId = horizonAgentAId, cachedResponse = false, noResponse = false,
+    }: { organizationId?: string; ownerId?: string | null; cachedResponse?: boolean; noResponse?: boolean } = {}) => {
+      const lead = await prisma.lead.create({ data: {
+        organizationId, ownerId, fullName: name, phone: '+12025550150', createdAt,
+        location: noResponse ? `${location} no response` : location,
+        firstResponseAt: cachedResponse ? at(1) : null,
+      } });
+      createdLeadIds.push(lead.id);
+      return { organizationId, leadId: lead.id };
+    };
+
+    try {
+      const failed = await createLead('Rejected message', { cachedResponse: true, noResponse: true });
+      const pending = await createLead('Pending message', { noResponse: true });
+      const inbound = await createLead('Inbound only', { noResponse: true });
+      const legacy = await createLead('Unconfirmed cached response', { cachedResponse: true, noResponse: true });
+      const sent = await createLead('Sent email');
+      const delivered = await createLead('Delivered SMS');
+      const mixed = await createLead('Mixed message history', { cachedResponse: true });
+      const answered = await createLead('Answered call');
+      const completed = await createLead('Completed call');
+      const otherAgent = await createLead('Another agent', { ownerId: horizonAgentBId });
+      const otherWorkspace = await createLead('Another workspace', { organizationId: apex.id, ownerId: null });
+
+      const outbound = { direction: 'OUTBOUND', provider: 'twilio_whatsapp', channel: 'WHATSAPP', body: 'Fixture message' } as const;
+      await prisma.communication.createMany({ data: ([
+        { ...failed, ...outbound, status: 'FAILED', sentAt: at(1), createdAt: at(1), errorMessage: 'Rejected by provider' },
+        { ...pending, ...outbound, status: 'QUEUED', sentAt: at(2), createdAt: at(2) },
+        { ...inbound, ...outbound, direction: 'INBOUND', status: 'READ', createdAt: at(3) },
+        { ...legacy, ...outbound, status: 'SENT', sentAt: at(1), createdAt: at(1) },
+        { ...sent, ...outbound, channel: 'EMAIL', status: 'SENT', provider: 'gmail', gmailRelevance: 'RELEVANT', sentAt: at(16), createdAt: at(17) },
+        { ...delivered, ...outbound, channel: 'SMS', status: 'DELIVERED', provider: 'twilio_sms', createdAt: at(24) },
+        { ...mixed, ...outbound, status: 'FAILED', createdAt: at(1) },
+        { ...mixed, ...outbound, status: 'QUEUED', createdAt: at(2) },
+        { ...mixed, ...outbound, direction: 'INBOUND', status: 'RECEIVED', createdAt: at(3) },
+        { ...mixed, ...outbound, status: 'SENT', sentAt: at(-1), createdAt: at(4) },
+        { ...mixed, ...outbound, status: 'DELIVERED', sentAt: at(50), createdAt: at(51) },
+        { ...mixed, ...outbound, status: 'READ', sentAt: at(32), createdAt: at(52) },
+        { ...otherAgent, ...outbound, status: 'SENT', createdAt: at(80) },
+        { ...otherWorkspace, ...outbound, status: 'SENT', createdAt: at(300) },
+      ] satisfies Prisma.CommunicationCreateManyInput[]).map((message) => ({ ...message, providerMessageId: message.leadId === legacy.leadId ? null : randomUUID() })) });
+      const outboundCall = { direction: 'OUTBOUND', provider: 'exotel', fromNumber: '+12025550151', toNumber: '+12025550150' } as const;
+      await prisma.call.createMany({ data: ([
+        { ...failed, ...outboundCall, status: 'FAILED', createdAt: at(1) },
+        { ...failed, ...outboundCall, status: 'BUSY', createdAt: at(2) },
+        { ...failed, ...outboundCall, status: 'NO_ANSWER', createdAt: at(3) },
+        { ...pending, ...outboundCall, status: 'RINGING', createdAt: at(2) },
+        { ...pending, ...outboundCall, status: 'INITIATED', createdAt: at(1) },
+        { ...inbound, ...outboundCall, direction: 'INBOUND', status: 'ANSWERED', createdAt: at(4) },
+        { ...answered, ...outboundCall, status: 'ANSWERED', startedAt: at(40), createdAt: at(38) },
+        { ...completed, ...outboundCall, status: 'COMPLETED', startedAt: at(48), createdAt: at(46) },
+        { ...mixed, ...outboundCall, status: 'COMPLETED', startedAt: at(55), createdAt: at(53) },
+      ] satisfies Prisma.CallCreateManyInput[]).map((call) => ({ ...call, providerCallId: randomUUID() })) });
+
+      const analytics = (token: string, filters?: Record<string, string>) =>
+        request(app).get('/api/v1/dashboard/analytics').set('Authorization', `Bearer ${token}`).query({ location, ...filters });
+      const [manager, owner, agentScoped, noResponse, outside, dated] = await Promise.all([
+        analytics(horizonManagerToken),
+        analytics(horizonManagerToken, { ownerId: horizonAgentAId }),
+        analytics(horizonAgentAToken),
+        analytics(horizonManagerToken, { location: `${location} no response` }),
+        analytics(apexManagerToken),
+        analytics(horizonAgentAToken, { startDate: createdAt.toISOString(), endDate: at(5).toISOString() }),
+      ]);
+      for (const response of [manager, owner, agentScoped, noResponse, outside, dated]) expect(response.status).toBe(200);
+      expect(manager.body.data.kpis).toMatchObject({ totalLeads: 10, respondedLeadCount: 6, avgFirstResponseMinutes: 40 });
+      for (const response of [owner, agentScoped, dated]) {
+        expect(response.body.data.kpis).toMatchObject({ totalLeads: 9, respondedLeadCount: 5, avgFirstResponseMinutes: 32 });
+      }
+      expect(noResponse.body.data.kpis).toMatchObject({ totalLeads: 4, respondedLeadCount: 0, avgFirstResponseMinutes: null });
+      expect(outside.body.data.kpis).toMatchObject({ totalLeads: 1, respondedLeadCount: 1, avgFirstResponseMinutes: 300 });
+      expect(manager.body.data.communications.totals.calls).toBe(4);
+    } finally {
+      const leadId = { in: createdLeadIds };
+      await prisma.$transaction([
+        prisma.communication.deleteMany({ where: { leadId } }),
+        prisma.call.deleteMany({ where: { leadId } }),
+        prisma.lead.deleteMany({ where: { id: leadId } }),
+      ]);
+    }
   });
 
   it('supports source, location, and sub-endpoint routes consistently', async () => {

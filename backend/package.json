@@ -8,6 +8,7 @@
     "build": "tsc",
     "start": "node dist/server.js",
     "test": "jest --runInBand",
+    "test:prepare": "node scripts/prepare-test-db.cjs",
     "test:watch": "jest --watch",
     "typecheck": "tsc --noEmit",
     "prisma:generate": "prisma generate",

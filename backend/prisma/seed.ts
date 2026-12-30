@@ -1,5 +1,5 @@
 import {
-  PrismaClient,
+  Prisma,
   UserRole,
   LeadSource,
   PropertyType,
@@ -16,28 +16,14 @@ import {
   ActivityType,
 } from '@prisma/client';
 import bcrypt from 'bcrypt';
+import { prisma } from '../src/config/prisma';
 
-const prisma = new PrismaClient();
-
-async function main() {
+async function seed(prisma: Prisma.TransactionClient) {
   console.log('🌱 Seeding PostgreSQL database with synthetic multi-tenant CRM data...');
 
-  // Clean existing data in reverse dependency order for clean re-seeding
-  await prisma.activity.deleteMany();
-  await prisma.aIInsight.deleteMany();
-  await prisma.webhookEvent.deleteMany();
-  await prisma.stageHistory.deleteMany();
-  await prisma.siteVisit.deleteMany();
-  await prisma.task.deleteMany();
-  await prisma.callRecording.deleteMany();
-  await prisma.call.deleteMany();
-  await prisma.communication.deleteMany();
-  await prisma.leadProperty.deleteMany();
-  await prisma.messageTemplate.deleteMany();
-  await prisma.property.deleteMany();
-  await prisma.lead.deleteMany();
-  await prisma.user.deleteMany();
-  await prisma.organization.deleteMany();
+  if (await prisma.organization.count()) {
+    throw new Error('Synthetic fixtures require an empty CRM database.');
+  }
 
   const passwordHash = await bcrypt.hash('Password@123', 10);
 
@@ -722,10 +708,10 @@ async function main() {
   console.log('✅ Seed completed: 2 organizations, 5 users, 9 properties, 12 leads.');
 }
 
-main()
+prisma.$transaction(seed, { isolationLevel: Prisma.TransactionIsolationLevel.Serializable, timeout: 30000 })
   .catch((e) => {
     console.error('❌ Seed failed:', e);
-    process.exit(1);
+    process.exitCode = 1;
   })
   .finally(async () => {
     await prisma.$disconnect();

@@ -48,10 +48,11 @@ export class TwilioSmsAdapter implements IMessageProviderAdapter {
     }
 
     const client = twilio(env.TWILIO_ACCOUNT_SID!, env.TWILIO_AUTH_TOKEN!);
-    const statusCallback =
+    const defaultStatusCallback =
       env.WEBHOOK_BASE_URL && !isPlaceholder(env.WEBHOOK_BASE_URL)
         ? `${env.WEBHOOK_BASE_URL.replace(/\/$/, '')}/api/${env.API_VERSION}/webhooks/sms/status`
         : undefined;
+    const statusCallback = input.statusCallback ?? defaultStatusCallback;
 
     try {
       const message = await client.messages.create({
@@ -68,12 +69,16 @@ export class TwilioSmsAdapter implements IMessageProviderAdapter {
         sentAt: message.dateCreated ? new Date(message.dateCreated) : new Date(),
         rawStatus: message.status,
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const status = (error as { status?: number } | undefined)?.status;
+      const code = Number((error as { code?: number | string } | undefined)?.code);
+      const rejected = typeof status === 'number' && status >= 400 && status < 500 && status !== 408;
       throw new AppError(
-        error?.message || 'Failed to send SMS via Twilio',
-        502,
+        rejected ? `Twilio rejected the SMS${Number.isSafeInteger(code) ? ` (code ${code})` : ''}.`
+          : 'SMS submission could not be confirmed. Check the conversation and Twilio message logs before retrying.',
+        rejected ? 502 : 503,
         'TWILIO_SMS_ERROR',
-        { twilioCode: error?.code, status: error?.status }
+        { ...(Number.isSafeInteger(code) ? { twilioCode: code } : {}), status }
       );
     }
   }

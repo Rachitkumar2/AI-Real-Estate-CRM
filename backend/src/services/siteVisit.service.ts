@@ -10,6 +10,8 @@ const includes = {
   lead: { select: { id: true, fullName: true, phone: true } },
   property: { select: { id: true, projectName: true, title: true, location: true } },
   assignedTo: { select: { id: true, name: true, email: true } },
+  reminders: { orderBy: { scheduledAt: 'desc' }, select: { id: true, channel: true, status: true, sendAt: true,
+    sentAt: true, failedAt: true, deliveredAt: true, failureReason: true } },
 } satisfies Prisma.SiteVisitInclude;
 const visitNotFound = () => new AppError('Site visit not found', 404, 'SITE_VISIT_NOT_FOUND');
 const handleConcurrentChange = (error: unknown): never => {

@@ -62,6 +62,7 @@ export const matchPropertiesParamSchema = {
   params: z.object({
     leadId: z.string().uuid('Invalid lead ID'),
   }),
+  query: z.object({ requirementsOnly: z.enum(['true', 'false']).optional() }),
 };
 
 export const linkLeadPropertySchema = {

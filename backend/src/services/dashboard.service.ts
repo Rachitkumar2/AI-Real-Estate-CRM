@@ -1,6 +1,5 @@
 import {
   CommunicationChannel,
-  CommunicationDirection,
   LeadStage,
   UserRole,
 } from '@prisma/client';
@@ -20,6 +19,9 @@ const FUNNEL_STAGE_ORDER: LeadStage[] = [
   LeadStage.SITE_VISIT_COMPLETED,
   LeadStage.NEGOTIATION,
   LeadStage.BOOKED,
+  LeadStage.ON_HOLD,
+  LeadStage.FUTURE_PROSPECT,
+  LeadStage.NOT_INTERESTED,
   LeadStage.LOST,
 ];
 
@@ -48,6 +50,10 @@ export const dashboardService = {
       if (!targetUser) {
         throw new AppError('Filter owner not found in this organization', 404, 'USER_NOT_FOUND');
       }
+    }
+    if (filters.propertyId) {
+      const property = await prisma.property.findFirst({ where: { id: filters.propertyId, organizationId }, select: { id: true } });
+      if (!property) throw new AppError('Filter property not found in this organization', 404, 'PROPERTY_NOT_FOUND');
     }
 
     const data = await dashboardRepository.fetchCohortData(
@@ -83,31 +89,21 @@ export const dashboardService = {
     const conversionRate =
       totalLeads > 0 ? Number(((bookedLeads / totalLeads) * 100).toFixed(1)) : 0;
 
-    // First-response time: first qualifying outbound response minus lead creation time
-    // Qualifying channels: WHATSAPP, SMS, EMAIL (outbound), or OUTBOUND Call (excludes SYSTEM activities)
-    const earliestOutboundByLead = new Map<string, Date>();
-    for (const c of data.communications) {
-      if (!c.leadId || c.direction !== CommunicationDirection.OUTBOUND) continue;
-      const ts = c.sentAt ?? c.createdAt;
-      const prev = earliestOutboundByLead.get(c.leadId);
-      if (!prev || ts < prev) earliestOutboundByLead.set(c.leadId, ts);
-    }
-    for (const call of data.calls) {
-      if (!call.leadId || call.direction !== CommunicationDirection.OUTBOUND) continue;
-      const ts = call.startedAt ?? call.createdAt;
-      const prev = earliestOutboundByLead.get(call.leadId);
-      if (!prev || ts < prev) earliestOutboundByLead.set(call.leadId, ts);
-    }
-
-    const responseDiffsMinutes: number[] = [];
+    const firstResponseMinutes = new Map<string, number>();
     for (const lead of data.leads) {
-      const candidate = lead.firstResponseAt ?? earliestOutboundByLead.get(lead.id);
-      if (!candidate) continue;
-      const diffMinutes = (candidate.getTime() - lead.createdAt.getTime()) / 60000;
-      if (diffMinutes >= 0) {
-        responseDiffsMinutes.push(diffMinutes);
-      }
+      const leadCreatedAt = lead.createdAt.getTime();
+      let earliestResponse = Infinity;
+      const considerResponse = (date: Date) => {
+        const time = date.getTime();
+        if (time >= leadCreatedAt && time < earliestResponse) earliestResponse = time;
+      };
+      // Derive this KPI from provider-confirmed records. The cached lead field can
+      // be set before the provider confirms a queued attempt.
+      for (const message of lead.communications) considerResponse(message.sentAt ?? message.createdAt);
+      for (const call of lead.calls) considerResponse(call.startedAt ?? call.createdAt);
+      if (Number.isFinite(earliestResponse)) firstResponseMinutes.set(lead.id, (earliestResponse - leadCreatedAt) / 60000);
     }
+    const responseDiffsMinutes = [...firstResponseMinutes.values()];
 
     const avgFirstResponseMinutes =
       responseDiffsMinutes.length > 0
@@ -236,9 +232,7 @@ export const dashboardService = {
     // Agent Performance
     const agentPerformance = data.orgUsers.map((u) => {
       const assignedLeads = data.leads.filter((l) => l.ownerId === u.id);
-      const contacted = assignedLeads.filter(
-        (l) => l.firstResponseAt !== null || l.lastContactAt !== null
-      ).length;
+      const contacted = assignedLeads.filter((lead) => firstResponseMinutes.has(lead.id)).length;
       const bookings = assignedLeads.filter((l) => l.stage === LeadStage.BOOKED).length;
       const userTasks = data.tasks.filter((t) => t.assignedToId === u.id);
       const tasksCompleted = userTasks.filter(
@@ -248,6 +242,7 @@ export const dashboardService = {
         (t) => t.status === data.openTaskStatus && t.dueAt < now
       ).length;
       const visitsHandled = data.siteVisits.filter((v) => v.assignedToId === u.id).length;
+      const completedVisits = data.siteVisits.filter((v) => v.assignedToId === u.id && v.status === data.completedVisitStatus).length;
 
       return {
         agentId: u.id,
@@ -258,6 +253,7 @@ export const dashboardService = {
         tasksCompleted,
         overdueTasks: overdue,
         siteVisitsHandled: visitsHandled,
+        completedSiteVisits: completedVisits,
         bookingsAchieved: bookings,
         conversionRate:
           assignedLeads.length > 0
@@ -340,10 +336,11 @@ export const dashboardService = {
       },
       filterOptions: {
         agents: data.orgUsers,
-        sources: Array.from(new Set(data.leads.map((l) => l.source))),
+        sources: Array.from(new Set(data.leadFilterOptions.map((l) => l.source))).sort(),
         locations: Array.from(
-          new Set(data.leads.map((l) => l.location).filter((v): v is string => Boolean(v)))
-        ),
+          new Set(data.leadFilterOptions.map((l) => l.location).filter((v): v is string => Boolean(v)))
+        ).sort(),
+        properties: data.properties,
       },
     };
   },

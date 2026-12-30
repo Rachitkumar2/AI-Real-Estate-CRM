@@ -22,6 +22,7 @@ export const createApp = (): Application => {
     cors({
       origin: env.CORS_ORIGIN.split(',').map((origin) => origin.trim()),
       credentials: true,
+      exposedHeaders: ['Retry-After'],
     })
   );
 
@@ -32,6 +33,10 @@ export const createApp = (): Application => {
       max: 300,
       standardHeaders: true,
       legacyHeaders: false,
+      message: {
+        success: false,
+        error: { code: 'API_RATE_LIMIT', message: 'Too many requests. Please wait before trying again.' },
+      },
     })
   );
 

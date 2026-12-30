@@ -2,17 +2,20 @@ import { Request, Response, NextFunction } from 'express';
 import jwt from 'jsonwebtoken';
 import { UserRole } from '@prisma/client';
 import { env } from '../config/env';
+import { prisma } from '../config/prisma';
 import { AppError } from '../utils/AppError';
 import { AuthUser } from '../types/express';
+import { readSession } from '../utils/authSession';
 
 interface JwtPayload extends AuthUser {
   type: 'access' | 'refresh';
+  sessionId?: string;
 }
 
 /**
  * Verifies the Bearer JWT access token and attaches req.user.
  */
-export const authenticate = (req: Request, _res: Response, next: NextFunction): void => {
+export const authenticate = async (req: Request, _res: Response, next: NextFunction): Promise<void> => {
   const authHeader = req.headers.authorization;
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     next(new AppError('Authentication token is required', 401, 'UNAUTHORIZED'));
@@ -20,22 +23,36 @@ export const authenticate = (req: Request, _res: Response, next: NextFunction): 
   }
 
   const token = authHeader.slice(7).trim();
+  let decoded: JwtPayload;
   try {
-    const decoded = jwt.verify(token, env.JWT_ACCESS_SECRET) as JwtPayload;
-    if (decoded.type !== 'access') {
-      next(new AppError('Invalid token type', 401, 'INVALID_TOKEN'));
-      return;
-    }
-
-    req.user = {
-      userId: decoded.userId,
-      organizationId: decoded.organizationId,
-      role: decoded.role,
-      email: decoded.email,
-    };
-    next();
+    decoded = jwt.verify(token, env.JWT_ACCESS_SECRET) as JwtPayload;
   } catch {
     next(new AppError('Invalid or expired access token', 401, 'INVALID_TOKEN'));
+    return;
+  }
+  if (decoded.type !== 'access' || typeof decoded.userId !== 'string' || typeof decoded.organizationId !== 'string') {
+    next(new AppError('Invalid access token', 401, 'INVALID_TOKEN'));
+    return;
+  }
+
+  try {
+    const user = await prisma.user.findFirst({
+      where: { id: decoded.userId, organizationId: decoded.organizationId, isActive: true },
+      select: { id: true, organizationId: true, role: true, email: true, refreshTokenHash: true },
+    });
+    if (!user?.refreshTokenHash || readSession(user.refreshTokenHash).id !== decoded.sessionId) {
+      next(new AppError('Session expired. Please log in again.', 401, 'SESSION_EXPIRED'));
+      return;
+    }
+    req.user = {
+      userId: user.id,
+      organizationId: user.organizationId,
+      role: user.role,
+      email: user.email,
+    };
+    next();
+  } catch (error) {
+    next(error);
   }
 };
 

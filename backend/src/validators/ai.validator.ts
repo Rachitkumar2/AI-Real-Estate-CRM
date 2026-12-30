@@ -19,8 +19,11 @@ export const suggestReplySchema = {
   body: z.object({
     channel: z.enum(['WHATSAPP', 'SMS', 'EMAIL']).default('WHATSAPP'),
     language: z.enum(['en', 'hi', 'hinglish']).default('en'),
+    instructions: z.string().trim().min(1).max(1000).optional(),
+    tone: z.enum(['professional', 'friendly', 'formal']).optional(),
   }),
 };
+export type SuggestReplyInput = z.infer<typeof suggestReplySchema.body>;
 
 export const listInsightsSchema = {
   query: z.object({

@@ -52,17 +52,18 @@ export class TwilioWhatsAppAdapter implements IMessageProviderAdapter {
     }
 
     const client = twilio(env.TWILIO_ACCOUNT_SID!, env.TWILIO_AUTH_TOKEN!);
-    const statusCallback =
+    const defaultStatusCallback =
       env.WEBHOOK_BASE_URL && !isPlaceholder(env.WEBHOOK_BASE_URL)
         ? `${env.WEBHOOK_BASE_URL.replace(/\/$/, '')}/api/${env.API_VERSION}/webhooks/whatsapp/status`
         : undefined;
+    const statusCallback = input.statusCallback ?? defaultStatusCallback;
 
     try {
       const message = await client.messages.create({
         from: formatWhatsAppAddress(env.TWILIO_WHATSAPP_NUMBER),
         to: formatWhatsAppAddress(input.to),
-        body: input.body,
-        ...(input.mediaUrl ? { mediaUrl: [input.mediaUrl] } : {}),
+        ...(input.contentSid ? { contentSid: input.contentSid, contentVariables: JSON.stringify(input.contentVariables ?? {}) }
+          : { ...(input.body ? { body: input.body } : {}), ...(input.mediaUrl ? { mediaUrl: [input.mediaUrl] } : {}) }),
         ...(statusCallback ? { statusCallback } : {}),
       });
 
@@ -73,12 +74,16 @@ export class TwilioWhatsAppAdapter implements IMessageProviderAdapter {
         sentAt: message.dateCreated ? new Date(message.dateCreated) : new Date(),
         rawStatus: message.status,
       };
-    } catch (error: any) {
+    } catch (error: unknown) {
+      const status = (error as { status?: number } | undefined)?.status;
+      const code = Number((error as { code?: number | string } | undefined)?.code);
+      const rejected = typeof status === 'number' && status >= 400 && status < 500 && status !== 408;
       throw new AppError(
-        error?.message || 'Failed to send WhatsApp message via Twilio',
-        502,
+        rejected ? `Twilio rejected the WhatsApp message${Number.isSafeInteger(code) ? ` (code ${code})` : ''}.`
+          : 'WhatsApp submission could not be confirmed. Check the conversation and Twilio message logs before retrying.',
+        rejected ? 502 : 503,
         'TWILIO_WHATSAPP_ERROR',
-        { twilioCode: error?.code, status: error?.status }
+        { ...(Number.isSafeInteger(code) ? { twilioCode: code } : {}), status }
       );
     }
   }

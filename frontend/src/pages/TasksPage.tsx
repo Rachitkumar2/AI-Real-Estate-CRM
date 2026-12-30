@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { CalendarClock, CheckCircle2, ClipboardList, Clock3, Plus, Search } from 'lucide-react';
 import { EmptyState } from '../components/ui/EmptyState';
 import { LoadingState } from '../components/ui/LoadingState';
@@ -33,7 +33,11 @@ export function TasksPage() {
   const [assigneeError, setAssigneeError] = useState('');
   const [notice, setNotice] = useState('');
   const [revision, setRevision] = useState(0);
-  const [dialog, setDialog] = useState<{ id?: string }>();
+  const [taskParams, setTaskParams] = useSearchParams();
+  const taskId = taskParams.get('taskId');
+  const [selectedTask, setDialog] = useState<{ id?: string }>();
+  const dialog = selectedTask ?? (taskId ? { id: taskId } : undefined);
+  const closeDialog = () => { setDialog(undefined); if (taskId) setTaskParams({}, { replace: true }); };
 
   useEffect(() => {
     let current = true;
@@ -94,7 +98,7 @@ export function TasksPage() {
 
   return (
     <div className="task-workspace space-y-6">
-      <header className="flex flex-wrap items-end justify-between gap-4">
+      <header className="workspace-heading">
         <div>
           <h1 className="page-title">Tasks</h1>
           <p className="mt-2 text-sm text-slate-500">{isManager ? 'Manage follow-ups across your workspace.' : 'Manage the follow-ups assigned to you.'}</p>
@@ -160,7 +164,7 @@ export function TasksPage() {
       ) : (
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Tasks">
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[840px] text-left text-sm">
+            <table className="crm-table w-full min-w-[840px] text-left text-sm">
               <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500">
                 <tr>{['Task', 'Priority', 'Status', 'Due date', 'Assigned agent', 'Related lead'].map((name) => <th scope="col" key={name} className="px-4 py-3">{name}</th>)}</tr>
               </thead>
@@ -193,7 +197,7 @@ export function TasksPage() {
       )}
 
       {dialog && <TaskDialog key={dialog.id ?? 'new'} taskId={dialog.id} isManager={isManager} userId={user?.id}
-        assignees={assignees} onClose={() => setDialog(undefined)}
+        assignees={assignees} onClose={closeDialog}
         onChanged={(message) => { setNotice(message); refresh(); }} />}
     </div>
   );

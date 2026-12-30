@@ -83,6 +83,20 @@ describe('Property Management & Matching APIs', () => {
     expect(res.body.data.matches.length).toBeGreaterThan(0);
     expect(res.body.data.matches[0].matchScore).toBeGreaterThanOrEqual(80);
     expect(Array.isArray(res.body.data.matches[0].reasons)).toBe(true);
+
+    const strict = await request(app).get(`/api/v1/properties/match/${horizonLeadId}?requirementsOnly=true`)
+      .set('Authorization', `Bearer ${horizonAgentToken}`);
+    expect(strict.status).toBe(200);
+    const properties = strict.body.data.matches.map((match: { property: { id: string } }) => match.property);
+    expect(properties.map(({ id }: { id: string }) => id)).toContain(createdPropertyId);
+    for (const property of properties) {
+      expect(property).toMatchObject({ availability: 'AVAILABLE', propertyType: 'APARTMENT', currency: 'INR' });
+      expect(property.location).toMatch(/Rajpur Road/i);
+      expect(property.location).toMatch(/Dehradun/i);
+      expect(Number(property.price)).toBeGreaterThanOrEqual(Number(strict.body.data.lead.minBudget));
+      expect(Number(property.price)).toBeLessThanOrEqual(Number(strict.body.data.lead.maxBudget));
+    }
+    expect(properties.length).toBeLessThan(res.body.data.matches.length);
   });
 
   it('POST /api/v1/leads/:id/properties and DELETE should link/unlink property and log activity', async () => {

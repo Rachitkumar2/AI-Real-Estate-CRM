@@ -8,15 +8,15 @@ export function MetricCard({ label, value, hint, icon, tone = 'teal' }: { label:
     rose: 'bg-rose-50 text-rose-700',
   };
   return (
-    <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-200/40">
+    <article className="card min-w-0">
       <div className="flex items-start justify-between gap-4">
         <div>
           <p className="text-sm font-medium text-slate-500">{label}</p>
-          <p className="mt-3 text-3xl font-semibold tracking-tight text-slate-900">{value ?? '—'}</p>
+          <p className="mt-2 text-3xl font-semibold tracking-tight text-slate-950 tabular-nums">{value ?? '—'}</p>
         </div>
-        <div className={`rounded-xl p-3 ${tones[tone]}`}>{icon}</div>
+        <div className={`grid size-9 shrink-0 place-items-center rounded-lg ${tones[tone]}`} aria-hidden>{icon}</div>
       </div>
-      <p className="mt-4 text-xs text-slate-400">{hint}</p>
+      <p className="mt-2 text-xs text-slate-600">{hint}</p>
     </article>
   );
 }

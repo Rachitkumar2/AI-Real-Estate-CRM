@@ -4,6 +4,9 @@ export interface OutboundMessageInput {
   mediaUrl?: string;
   subject?: string;
   threadId?: string;
+  statusCallback?: string;
+  contentSid?: string;
+  contentVariables?: Record<string, string>;
 }
 
 export interface OutboundMessageResult {

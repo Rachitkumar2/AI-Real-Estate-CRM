@@ -1,13 +1,16 @@
 import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
-import { ActivityType, CommunicationChannel, CommunicationDirection, CommunicationStatus } from '@prisma/client';
+import { ActivityType, CommunicationChannel, CommunicationDirection, CommunicationStatus, UserRole } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { env } from '../config/env';
 import { AppError } from '../utils/AppError';
+import { hasCurrentConsent } from './consent.service';
 
 type GmailAttachment = { filename: string; mimeType: string; data: Buffer };
 const gmailSendScope = 'https://www.googleapis.com/auth/gmail.send';
+export const gmailReadScope = 'https://www.googleapis.com/auth/gmail.readonly';
 const gmailOAuthScopes = `openid email ${gmailSendScope}`;
+const oauthScopes = () => env.GMAIL_SYNC_LABEL ? `${gmailOAuthScopes} ${gmailReadScope}` : gmailOAuthScopes;
 
 const base64Url = (value: Buffer | string): string => Buffer.from(value).toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
 const encryptionKey = (): Buffer => {
@@ -39,12 +42,13 @@ const assertOAuthConfigured = () => {
   if (!gmailConfigured()) throw new AppError('Gmail OAuth credentials are not configured in .env', 503, 'GMAIL_NOT_CONFIGURED');
   encryptionKey();
 };
-const requestGoogle = async (url: string, init: RequestInit, accessToken: string): Promise<any> => {
-  const response = await fetch(url, { ...init, headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}`, ...(init.headers ?? {}) } });
+export const requestGoogle = async (url: string, init: RequestInit, accessToken: string): Promise<any> => {
+  const response = await fetch(url, { signal: AbortSignal.timeout(15000), ...init, headers: { Accept: 'application/json', Authorization: `Bearer ${accessToken}`, ...(init.headers ?? {}) } });
   const text = await response.text();
   let body: any = {};
   try { body = text ? JSON.parse(text) : {}; } catch { body = { raw: text }; }
-  if (!response.ok) throw new AppError(body?.error?.message || 'Gmail API request failed', response.status === 401 ? 401 : 502, 'GMAIL_API_ERROR', body?.error);
+  if (response.status === 401) throw new AppError('Gmail has rejected the connection. Reconnect Gmail and try again.', 409, 'GMAIL_RECONNECT_REQUIRED');
+  if (!response.ok) throw new AppError('Gmail API request failed', 502, 'GMAIL_API_ERROR', { status: response.status });
   return body;
 };
 
@@ -63,6 +67,9 @@ const exchangeToken = async (params: URLSearchParams) => {
   assertOAuthConfigured();
   const response = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded', Accept: 'application/json' }, body: params });
   const body: any = await response.json();
+  if (!response.ok && params.get('grant_type') === 'refresh_token' && body.error === 'invalid_grant') {
+    throw new AppError('Gmail authorization has expired or been revoked. Reconnect Gmail and try again.', 409, 'GMAIL_RECONNECT_REQUIRED');
+  }
   if (!response.ok || !body.access_token) throw new AppError(body?.error_description || 'Gmail OAuth token exchange failed', 502, 'GMAIL_OAUTH_ERROR');
   return body;
 };
@@ -88,7 +95,7 @@ export const gmailService = {
     url.searchParams.set('response_type', 'code');
     url.searchParams.set('access_type', 'offline');
     url.searchParams.set('prompt', 'consent');
-    url.searchParams.set('scope', gmailOAuthScopes);
+    url.searchParams.set('scope', oauthScopes());
     url.searchParams.set('state', oauthState(organizationId, userId));
     return url.toString();
   },
@@ -97,9 +104,14 @@ export const gmailService = {
     assertOAuthConfigured();
     let decoded: any;
     try { decoded = jwt.verify(state, env.JWT_ACCESS_SECRET); } catch { throw new AppError('Invalid or expired Gmail OAuth state', 400, 'GMAIL_OAUTH_STATE_INVALID'); }
-    if (decoded.purpose !== 'gmail_oauth') throw new AppError('Invalid Gmail OAuth state', 400, 'GMAIL_OAUTH_STATE_INVALID');
+    if (decoded.purpose !== 'gmail_oauth' || typeof decoded.userId !== 'string' || typeof decoded.organizationId !== 'string') {
+      throw new AppError('Invalid Gmail OAuth state', 400, 'GMAIL_OAUTH_STATE_INVALID');
+    }
+    const manager = await prisma.user.findFirst({ where: { id: decoded.userId, organizationId: decoded.organizationId,
+      role: UserRole.MANAGER, isActive: true }, select: { id: true } });
+    if (!manager) throw new AppError('A workspace manager must authorize Gmail', 403, 'FORBIDDEN');
     const tokens = await exchangeToken(new URLSearchParams({ code, client_id: env.GMAIL_CLIENT_ID!, client_secret: env.GMAIL_CLIENT_SECRET!, redirect_uri: env.GMAIL_REDIRECT_URI!, grant_type: 'authorization_code' }));
-    const scope = tokens.scope ?? gmailOAuthScopes;
+    const scope = tokens.scope ?? oauthScopes();
     if (!scope.split(/\s+/).includes(gmailSendScope)) {
       throw new AppError('Gmail permission to send email was not granted', 403, 'GMAIL_SEND_SCOPE_REQUIRED');
     }
@@ -116,7 +128,7 @@ export const gmailService = {
       : existingRefreshToken;
     if (!refreshToken) throw new AppError('Google did not return a refresh token; reconnect with consent', 502, 'GMAIL_REFRESH_TOKEN_MISSING');
     const connection = {
-      emailAddress, scope, encryptedAccessToken: encrypt(tokens.access_token), encryptedRefreshToken: refreshToken,
+      emailAddress: emailAddress.toLowerCase(), scope, encryptedAccessToken: encrypt(tokens.access_token), encryptedRefreshToken: refreshToken,
       accessTokenExpiresAt: new Date(Date.now() + Number(tokens.expires_in ?? 3600) * 1000),
     };
     await prisma.gmailConnection.upsert({
@@ -128,13 +140,16 @@ export const gmailService = {
   },
 
   async getConnection(organizationId: string) {
-    return prisma.gmailConnection.findUnique({ where: { organizationId }, select: { emailAddress: true } });
+    return prisma.gmailConnection.findUnique({ where: { organizationId }, select: { emailAddress: true, scope: true } });
   },
 
-  async accessToken(organizationId: string): Promise<{ token: string; connection: any }> {
+  async accessToken(organizationId: string, requiredScope?: string) {
     assertOAuthConfigured();
     const connection = await prisma.gmailConnection.findUnique({ where: { organizationId } });
     if (!connection) throw new AppError('Gmail has not been connected for this organization', 409, 'GMAIL_NOT_CONNECTED');
+    if (requiredScope && !connection.scope?.split(/\s+/).includes(requiredScope)) {
+      throw new AppError('Reconnect Gmail and approve read-only access to sync replies.', 409, 'GMAIL_READ_SCOPE_REQUIRED');
+    }
     if (connection.accessTokenExpiresAt && connection.accessTokenExpiresAt.getTime() > Date.now() + 60_000) return { token: decrypt(connection.encryptedAccessToken), connection };
     const refreshToken = decrypt(connection.encryptedRefreshToken);
     const tokens = await exchangeToken(new URLSearchParams({ client_id: env.GMAIL_CLIENT_ID!, client_secret: env.GMAIL_CLIENT_SECRET!, refresh_token: refreshToken, grant_type: 'refresh_token' }));
@@ -142,10 +157,11 @@ export const gmailService = {
     return { token: tokens.access_token, connection: updated };
   },
 
-  async sendEmail(organizationId: string, userId: string, input: { leadId: string; to: string; subject: string; body: string; propertyId?: string }) {
+  async sendEmail(organizationId: string, userId: string | null, input: { leadId: string; to: string; subject: string; body: string; propertyId?: string }) {
     const lead = await prisma.lead.findFirst({ where: { id: input.leadId, organizationId } });
     if (!lead) throw new AppError('Lead not found', 404, 'LEAD_NOT_FOUND');
-    if (!lead.consentEmail) throw new AppError('Lead has opted out of email', 400, 'EMAIL_OPT_OUT');
+    if (!lead.consentEmail || !await hasCurrentConsent(organizationId, lead.id, CommunicationChannel.EMAIL)) throw new AppError('Lead has not provided current email consent', 400, 'EMAIL_OPT_OUT');
+    if (lead.email?.toLowerCase() !== input.to.toLowerCase()) throw new AppError('Use the email address on the lead’s contact record', 400, 'EMAIL_RECIPIENT_MISMATCH');
     const auth = await this.accessToken(organizationId);
     const attachment = await loadBrochureAttachment(organizationId, input.propertyId);
     const subject = input.subject.replace(/[\r\n]+/g, ' ');

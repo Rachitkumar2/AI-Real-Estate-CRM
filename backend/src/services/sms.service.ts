@@ -3,14 +3,12 @@ import {
   CommunicationChannel,
   CommunicationDirection,
   CommunicationStatus,
-  LeadSource,
-  WebhookStatus,
 } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { AppError } from '../utils/AppError';
-import { normalizePhone } from '../utils/phone';
 import { twilioSmsAdapter } from '../integrations/sms/twilioSms.adapter';
-import { logger } from '../config/logger';
+import { handleTwilioInbound, handleTwilioStatus } from './twilioInbound.service';
+import { hasCurrentConsent } from './consent.service';
 
 const mapTwilioStatusToEnum = (status?: string): CommunicationStatus => {
   switch ((status ?? '').toLowerCase()) {
@@ -38,7 +36,7 @@ export const smsService = {
     if (!lead) {
       throw new AppError('Lead not found', 404, 'LEAD_NOT_FOUND');
     }
-    if (!lead.consentSms) {
+    if (!lead.consentSms || !await hasCurrentConsent(organizationId, lead.id, CommunicationChannel.SMS)) {
       throw new AppError('Lead has opted out of SMS messages', 400, 'SMS_OPT_OUT');
     }
 
@@ -64,10 +62,11 @@ export const smsService = {
         to: lead.phone,
         body: messageBody,
       });
-    } catch (err: any) {
-      // Persist failed attempt for auditability when provider rejects
+    } catch (err) {
       if (err instanceof AppError && err.code === 'TWILIO_SMS_ERROR') {
-        await prisma.communication.create({
+        const providerStatus = (err.details as { status?: number } | undefined)?.status;
+        // A timeout or upstream failure can leave acceptance unknown.
+        if (providerStatus !== undefined && providerStatus >= 400 && providerStatus < 500 && providerStatus !== 408) await prisma.communication.create({
           data: {
             organizationId,
             leadId: lead.id,
@@ -77,8 +76,7 @@ export const smsService = {
             status: CommunicationStatus.FAILED,
             provider: twilioSmsAdapter.providerName,
             body: messageBody,
-            errorMessage: err.message,
-            sentAt: new Date(),
+            errorMessage: 'Twilio rejected the SMS submission.',
           },
         });
       }
@@ -86,6 +84,8 @@ export const smsService = {
     }
 
     const now = new Date();
+    const sendStatus = mapTwilioStatusToEnum(sendResult.rawStatus);
+    const status = sendStatus === CommunicationStatus.DELIVERED ? CommunicationStatus.SENT : sendStatus;
     return prisma.$transaction(async (tx) => {
       const comm = await tx.communication.create({
         data: {
@@ -94,15 +94,15 @@ export const smsService = {
           userId,
           channel: CommunicationChannel.SMS,
           direction: CommunicationDirection.OUTBOUND,
-          status: mapTwilioStatusToEnum(sendResult.rawStatus),
+          status,
           provider: sendResult.provider,
           providerMessageId: sendResult.providerMessageId,
           body: messageBody,
-          sentAt: sendResult.sentAt,
+          sentAt: status === CommunicationStatus.SENT ? sendResult.sentAt : null,
         },
       });
 
-      await tx.lead.update({
+      if (status === CommunicationStatus.SENT) await tx.lead.update({
         where: { id: lead.id },
         data: {
           lastContactAt: now,
@@ -116,7 +116,7 @@ export const smsService = {
           leadId: lead.id,
           userId,
           type: ActivityType.SMS,
-          title: 'SMS sent',
+          title: status === CommunicationStatus.SENT ? 'SMS sent' : status === CommunicationStatus.FAILED ? 'SMS failed' : 'SMS queued',
           description: messageBody.slice(0, 200),
           metadata: { providerMessageId: sendResult.providerMessageId },
         },
@@ -126,168 +126,12 @@ export const smsService = {
     });
   },
 
-  async handleInboundWebhook(payload: Record<string, any>) {
-    const messageSid = String(payload.MessageSid || payload.SmsSid || '').trim();
-    const fromRaw = String(payload.From || '').trim();
-    const body = String(payload.Body || '').trim();
-
-    if (!messageSid || !fromRaw) {
-      throw new AppError('Invalid Twilio SMS inbound payload', 400, 'INVALID_WEBHOOK_PAYLOAD');
-    }
-
-    const provider = 'twilio_sms_inbound';
-    const existingEvent = await prisma.webhookEvent.findUnique({
-      where: {
-        provider_externalEventId: {
-          provider,
-          externalEventId: messageSid,
-        },
-      },
-    });
-    if (existingEvent) {
-      return { duplicate: true, eventId: existingEvent.id };
-    }
-
-    const normalizedPhone = normalizePhone(fromRaw);
-    const matchingLeads = await prisma.lead.findMany({
-      where: { phone: normalizedPhone },
-      orderBy: { updatedAt: 'desc' },
-    });
-
-    let targetLead = matchingLeads[0] ?? null;
-    let organizationId = targetLead?.organizationId ?? null;
-    const isAmbiguous = matchingLeads.length > 1;
-
-    if (!targetLead) {
-      const defaultOrg = await prisma.organization.findFirst({
-        orderBy: { createdAt: 'asc' },
-      });
-      if (!defaultOrg) {
-        throw new AppError('No organization exists to receive inbound SMS', 500, 'NO_ORGANIZATION');
-      }
-      organizationId = defaultOrg.id;
-      targetLead = await prisma.lead.create({
-        data: {
-          organizationId,
-          fullName: `SMS Lead (${normalizedPhone})`,
-          phone: normalizedPhone,
-          source: LeadSource.SMS,
-        },
-      });
-    }
-
-    const now = new Date();
-    return prisma.$transaction(async (tx) => {
-      const event = await tx.webhookEvent.create({
-        data: {
-          organizationId,
-          provider,
-          externalEventId: messageSid,
-          eventType: 'sms.inbound',
-          payload,
-          status: WebhookStatus.PROCESSED,
-          processedAt: now,
-        },
-      });
-
-      const comm = await tx.communication.create({
-        data: {
-          organizationId: organizationId!,
-          leadId: targetLead!.id,
-          channel: CommunicationChannel.SMS,
-          direction: CommunicationDirection.INBOUND,
-          status: CommunicationStatus.RECEIVED,
-          provider: 'twilio_sms',
-          providerMessageId: messageSid,
-          body,
-          isAmbiguousMatch: isAmbiguous,
-          sentAt: now,
-        },
-      });
-
-      await tx.lead.update({
-        where: { id: targetLead!.id },
-        data: { lastContactAt: now },
-      });
-
-      await tx.activity.create({
-        data: {
-          organizationId: organizationId!,
-          leadId: targetLead!.id,
-          type: ActivityType.SMS,
-          title: 'SMS received',
-          description: body.slice(0, 200),
-          metadata: {
-            providerMessageId: messageSid,
-            isAmbiguousMatch: isAmbiguous,
-          },
-        },
-      });
-
-      return { duplicate: false, eventId: event.id, communicationId: comm.id, leadId: targetLead!.id };
-    });
+  handleInboundWebhook(payload: Record<string, unknown>) {
+    return handleTwilioInbound('SMS', payload);
   },
 
-  async handleStatusWebhook(payload: Record<string, any>) {
-    const messageSid = String(payload.MessageSid || payload.SmsSid || '').trim();
-    const messageStatus = String(payload.MessageStatus || payload.SmsStatus || '').trim();
-    const errorCode = payload.ErrorCode ? String(payload.ErrorCode) : null;
-    const errorMessage = payload.ErrorMessage ? String(payload.ErrorMessage) : null;
-
-    if (!messageSid || !messageStatus) {
-      throw new AppError('Invalid Twilio SMS status payload', 400, 'INVALID_WEBHOOK_PAYLOAD');
-    }
-
-    const provider = 'twilio_sms_status';
-    const externalEventId = `${messageSid}:${messageStatus.toLowerCase()}`;
-
-    const existingEvent = await prisma.webhookEvent.findUnique({
-      where: {
-        provider_externalEventId: {
-          provider,
-          externalEventId,
-        },
-      },
-    });
-    if (existingEvent) {
-      return { duplicate: true, eventId: existingEvent.id };
-    }
-
-    const mappedStatus = mapTwilioStatusToEnum(messageStatus);
-    const comm = await prisma.communication.findFirst({
-      where: { providerMessageId: messageSid, channel: CommunicationChannel.SMS },
-    });
-
-    const formattedError =
-      errorCode || errorMessage ? `${errorCode ?? ''} ${errorMessage ?? ''}`.trim() : null;
-
-    await prisma.$transaction(async (tx) => {
-      await tx.webhookEvent.create({
-        data: {
-          organizationId: comm?.organizationId ?? null,
-          provider,
-          externalEventId,
-          eventType: `sms.status.${messageStatus.toLowerCase()}`,
-          payload,
-          status: WebhookStatus.PROCESSED,
-          processedAt: new Date(),
-        },
-      });
-
-      if (comm) {
-        await tx.communication.update({
-          where: { id: comm.id },
-          data: {
-            status: mappedStatus,
-            ...(formattedError ? { errorMessage: formattedError } : {}),
-          },
-        });
-      } else {
-        logger.warn({ messageSid, messageStatus }, 'Status callback for unknown SMS MessageSid');
-      }
-    });
-
-    return { duplicate: false, messageSid, status: mappedStatus };
+  handleStatusWebhook(payload: Record<string, unknown>) {
+    return handleTwilioStatus('SMS', payload, mapTwilioStatusToEnum);
   },
 
   async getLeadSmsHistory(organizationId: string, leadId: string) {

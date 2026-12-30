@@ -58,7 +58,8 @@ export const propertyController = {
     try {
       const result = await propertyService.matchPropertiesForLead(
         req.user!.organizationId,
-        String(req.params.leadId)
+        String(req.params.leadId),
+        req.query.requirementsOnly === 'true'
       );
       res.status(200).json({ success: true, data: result });
     } catch (err) {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Link } from 'react-router-dom';
+import { Link, useSearchParams } from 'react-router-dom';
 import { CalendarCheck, CalendarClock, CalendarDays, CalendarRange, CalendarX, MapPin, Plus, RefreshCw, Search } from 'lucide-react';
 import { EmptyState } from '../components/ui/EmptyState';
 import { MetricCard } from '../components/ui/MetricCard';
@@ -45,7 +45,11 @@ export function SiteVisitsPage() {
   const [notice, setNotice] = useState('');
   const [revision, setRevision] = useState(0);
   const [pickerRevision, setPickerRevision] = useState(0);
-  const [dialog, setDialog] = useState<{ id?: string }>();
+  const [visitParams, setVisitParams] = useSearchParams();
+  const visitId = visitParams.get('visitId');
+  const [selectedVisit, setDialog] = useState<{ id?: string }>();
+  const dialog = selectedVisit ?? (visitId ? { id: visitId } : undefined);
+  const closeDialog = () => { setDialog(undefined); if (visitId) setVisitParams({}, { replace: true }); };
   const validRange = !from || !through || from <= through;
   const hasFilters = Boolean(submittedSearch || status || assignee || property || from || through);
   const refresh = () => setRevision((value) => value + 1);
@@ -99,7 +103,7 @@ export function SiteVisitsPage() {
   };
 
   return <div className="visit-workspace space-y-6">
-    <header className="flex flex-wrap items-end justify-between gap-4">
+    <header className="workspace-heading">
       <div>
         <h1 className="page-title">Site Visits</h1>
         <p className="mt-2 text-sm text-slate-500">{isManager ? 'Schedule property visits and track their outcomes.' : 'Review your assigned visits and record outcomes.'}</p>
@@ -174,9 +178,9 @@ export function SiteVisitsPage() {
     ) : (
       <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm" aria-label="Site visits">
         <div className="overflow-x-auto">
-          <table className="w-full min-w-[1000px] text-left text-sm">
+          <table className="crm-table w-full min-w-[1000px] text-left text-sm">
             <thead className="bg-slate-50 text-xs uppercase tracking-wide text-slate-500"><tr>
-              {['Lead', 'Property', 'Assigned agent', 'Date', 'Time', 'Status', 'Notes', 'Actions'].map((label) => <th scope="col" className="px-4 py-3" key={label}>{label}</th>)}
+              {['Lead', 'Property', 'Assigned agent', 'Date', 'Time', 'Status', 'Reminder', 'Notes', 'Actions'].map((label) => <th scope="col" className="px-4 py-3" key={label}>{label}</th>)}
             </tr></thead>
             <tbody className="divide-y divide-slate-100">{visits.map((visit) => <tr key={visit.id} className="align-top hover:bg-slate-50">
               <td className="px-4 py-4">{visit.lead ? <Link className="font-medium text-teal-700 hover:underline" to={`/leads/${visit.lead.id}`}>{visit.lead.fullName}</Link> : '—'}</td>
@@ -185,6 +189,16 @@ export function SiteVisitsPage() {
               <td className="whitespace-nowrap px-4 py-4"><time dateTime={visit.scheduledAt}>{visitDate(visit.scheduledAt)}</time></td>
               <td className="whitespace-nowrap px-4 py-4"><time dateTime={visit.scheduledAt}>{visitTime(visit.scheduledAt)}</time></td>
               <td className="px-4 py-4"><span className={visit.status === 'CANCELLED' || visit.status === 'NO_SHOW' ? 'badge badge-red' : 'badge'}>{visitStatusLabels[visit.status]}</span></td>
+              <td className="px-4 py-4">{visit.reminders?.length ? visit.reminders.map((reminder) => {
+                const timestamp = reminder.deliveredAt ?? (reminder.failureReason ? reminder.failedAt : reminder.sentAt);
+                return <div key={reminder.id} className="mb-2">
+                  <span className={reminder.status === 'FAILED' || reminder.status === 'BLOCKED' ? 'badge badge-red' : 'badge'}>
+                    {reminder.status === 'SENT' && !reminder.sentAt ? 'ACCEPTED' : reminder.status}
+                  </span>
+                  <p className="mt-1 text-xs text-slate-500">{reminder.channel}{timestamp && <> · <time dateTime={timestamp}>{visitDate(timestamp)} {visitTime(timestamp)}</time></>}</p>
+                  {reminder.failureReason && <p className="mt-1 max-w-48 text-xs text-slate-500">{reminder.failureReason}</p>}
+                </div>;
+              }) : <span className="text-slate-400">Not due</span>}</td>
               <td className="max-w-56 px-4 py-4 text-slate-600"><p className="line-clamp-2 whitespace-pre-wrap break-words">{visit.customerFeedback || '—'}</p></td>
               <td className="px-4 py-4"><button type="button" className="button-secondary" onClick={() => setDialog({ id: visit.id })}>View details</button></td>
             </tr>)}</tbody>
@@ -201,6 +215,6 @@ export function SiteVisitsPage() {
     )}
 
     {dialog && <SiteVisitDialog key={dialog.id ?? 'new'} visitId={dialog.id} isManager={isManager}
-      assignees={assignees} onClose={() => setDialog(undefined)} onChanged={(message) => { setNotice(message); refresh(); }} />}
+      assignees={assignees} onClose={closeDialog} onChanged={(message) => { setNotice(message); refresh(); }} />}
   </div>;
 }

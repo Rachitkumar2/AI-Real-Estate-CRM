@@ -2,6 +2,9 @@ import request from 'supertest';
 import { createApp } from '../../src/app';
 import { env } from '../../src/config/env';
 import { prisma } from '../../src/config/prisma';
+import { gmailService } from '../../src/services/gmail.service';
+import { twilioWhatsAppAdapter } from '../../src/integrations/whatsapp/twilioWhatsapp.adapter';
+import { twilioSmsAdapter } from '../../src/integrations/sms/twilioSms.adapter';
 
 describe('Gmail outbound communication', () => {
   const app = createApp();
@@ -38,7 +41,8 @@ describe('Gmail outbound communication', () => {
     manager = `Bearer ${registration.body.data.accessToken}`;
     otherTenant = `Bearer ${otherLogin.body.data.accessToken}`;
     const [lead, optedOut] = await Promise.all([
-      prisma.lead.create({ data: { organizationId, fullName: 'Existing Portal Lead', phone: '+14155550123', source: 'PORTAL', email: 'buyer@example.test', tags: ['gmail-noise'] } }),
+      prisma.lead.create({ data: { organizationId, fullName: 'Existing Portal Lead', phone: '+14155550123', source: 'PORTAL', email: 'buyer@example.test', tags: ['gmail-noise'], consentEmail: true,
+        consentHistory: { create: { organizationId, channel: 'EMAIL', allowed: true } } } }),
       prisma.lead.create({ data: { organizationId, fullName: 'Opted-out Contact', phone: '+14155550124', source: 'OTHER', consentEmail: false } }),
     ]);
     leadId = lead.id;
@@ -71,7 +75,7 @@ describe('Gmail outbound communication', () => {
         expect(new Headers(init?.headers).get('Authorization')).toBe('Bearer fixture-token');
         const raw = JSON.parse(String(init?.body)).raw;
         expect(Buffer.from(raw, 'base64url').toString()).toContain(
-          'From: sender@example.test\r\nTo: alternate@example.test\r\nSubject: Viewing details',
+          'From: sender@example.test\r\nTo: buyer@example.test\r\nSubject: Viewing details',
         );
         return Response.json({ id: 'gmail-sent-fixture', threadId: 'gmail-thread-fixture' });
       }
@@ -80,16 +84,29 @@ describe('Gmail outbound communication', () => {
 
     const callback = await request(app).get('/api/v1/communications/email/oauth/callback')
       .query({ code: 'fixture-code', state: authorization.searchParams.get('state') });
-    expect(callback.status).toBe(200);
+    expect(callback.status).toBe(302);
+    const redirect = new URL(callback.headers.location);
+    expect(redirect.pathname + redirect.search).toBe('/inbox?gmail=connected');
     const status = await request(app).get('/api/v1/communications/email/status').set('Authorization', manager);
     expect(status.body.data).toEqual({ connected: true, emailAddress: 'sender@example.test' });
 
+    const consentPath = `/api/v1/leads/${leadId}/consent`;
+    const recipient = 'buyer@example.test';
+    expect((await request(app).patch(consentPath).set('Authorization', manager)
+      .send({ EMAIL: false, source: 'PHONE_CONVERSATION', expectedContact: recipient })).status).toBe(200);
+    const blocked = await request(app).post('/api/v1/communications/email/send').set('Authorization', manager)
+      .send({ leadId, to: recipient, subject: 'Viewing details', body: 'See you at the viewing.' });
+    expect(blocked.body.error.code).toBe('EMAIL_OPT_OUT');
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect((await request(app).patch(consentPath).set('Authorization', manager)
+      .send({ EMAIL: true, source: 'EMAIL_REPLY', expectedContact: recipient })).status).toBe(200);
+
     const sent = await request(app).post('/api/v1/communications/email/send').set('Authorization', manager)
-      .send({ leadId, to: 'alternate@example.test', subject: 'Viewing details', body: 'See you at the viewing.' });
+      .send({ leadId, to: 'buyer@example.test', subject: 'Viewing details', body: 'See you at the viewing.' });
     expect(sent.status).toBe(201);
     expect(sent.body.data).toMatchObject({
       organizationId, leadId, channel: 'EMAIL', direction: 'OUTBOUND', status: 'SENT',
-      providerMessageId: 'gmail-sent-fixture', threadId: 'gmail-thread-fixture', toAddress: 'alternate@example.test',
+      providerMessageId: 'gmail-sent-fixture', threadId: 'gmail-thread-fixture', toAddress: 'buyer@example.test',
     });
 
     const history = await request(app).get(`/api/v1/communications/lead/${leadId}`).set('Authorization', manager);
@@ -98,6 +115,36 @@ describe('Gmail outbound communication', () => {
     expect(inbox.body.data).toEqual([expect.objectContaining({ id: sent.body.data.id, lead: expect.objectContaining({ id: leadId }) })]);
     expect(await prisma.lead.count({ where: { organizationId } })).toBe(2);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+
+    fetchMock.mockResolvedValueOnce(Response.json({ error: { message: 'Invalid Gmail credentials' } }, { status: 401 }));
+    const rejected = await request(app).post('/api/v1/communications/email/send').set('Authorization', manager)
+      .send({ leadId, to: 'buyer@example.test', subject: 'Rejected message', body: 'Should not appear in history.' });
+    expect(rejected.status).toBe(409);
+    expect(rejected.body.error.code).toBe('GMAIL_RECONNECT_REQUIRED');
+    expect(await prisma.communication.count({ where: { organizationId, leadId } })).toBe(1);
+  });
+
+  it('returns to the Inbox when Gmail authorization is declined', async () => {
+    const callback = await request(app).get('/api/v1/communications/email/oauth/callback')
+      .query({ error: 'access_denied' });
+    expect(callback.status).toBe(302);
+    const redirect = new URL(callback.headers.location);
+    expect(redirect.pathname + redirect.search).toBe('/inbox?gmail=error');
+  });
+
+  it('keeps WhatsApp and SMS available if the Gmail connection status lookup fails', async () => {
+    jest.spyOn(gmailService, 'getConnection').mockRejectedValue(new Error('Fixture Gmail status failure'));
+    jest.spyOn(twilioWhatsAppAdapter, 'isConfigured').mockReturnValue(true);
+    jest.spyOn(twilioSmsAdapter, 'isConfigured').mockReturnValue(true);
+
+    const status = await request(app).get('/api/v1/communications/email/status').set('Authorization', manager);
+    expect(status.status).toBe(500);
+    const capabilities = await request(app).get('/api/v1/communications/capabilities').set('Authorization', manager);
+    expect(capabilities.status).toBe(200);
+    expect(capabilities.body.data).toMatchObject({
+      whatsappConfigured: true, smsConfigured: true, gmailConfigured: true,
+      gmailConnected: false, gmailStatusUnavailable: true, gmailAddress: null,
+    });
   });
 
   it('blocks cross-tenant and opted-out sends before accessing Gmail', async () => {
@@ -106,6 +153,9 @@ describe('Gmail outbound communication', () => {
       .send({ leadId: id, to: 'buyer@example.test', subject: 'Viewing', body: 'Viewing details.' });
     expect((await send(leadId, otherTenant)).status).toBe(404);
     expect((await send(optedOutId, manager)).body.error.code).toBe('EMAIL_OPT_OUT');
+    const differentRecipient = await request(app).post('/api/v1/communications/email/send').set('Authorization', manager)
+      .send({ leadId, to: 'alternate@example.test', subject: 'Viewing', body: 'Viewing details.' });
+    expect(differentRecipient.body.error.code).toBe('EMAIL_RECIPIENT_MISMATCH');
     expect((await request(app).get(`/api/v1/communications/lead/${leadId}`).set('Authorization', otherTenant)).status).toBe(404);
     expect(fetchMock).not.toHaveBeenCalled();
   });
@@ -145,5 +195,21 @@ describe('Gmail outbound communication', () => {
       request(app).get('/api/v1/communications/email/review-queue').set('Authorization', manager),
     ]);
     expect(legacyRoutes.map((response) => response.status)).toEqual([400, 404, 404, 404]);
+  });
+
+  it('requires read-only authorization and a workspace connection for labeled reply sync', async () => {
+    const originalLabel = env.GMAIL_SYNC_LABEL;
+    env.GMAIL_SYNC_LABEL = 'EstateFlow test';
+    try {
+      const sync = (token: string) => request(app).post('/api/v1/communications/email/sync').set('Authorization', token);
+      const withoutReadScope = await sync(manager);
+      expect(withoutReadScope.status).toBe(409);
+      expect(withoutReadScope.body.error.code).toBe('GMAIL_READ_SCOPE_REQUIRED');
+      const otherWorkspace = await sync(otherTenant);
+      expect(otherWorkspace.status).toBe(409);
+      expect(otherWorkspace.body.error.code).toBe('GMAIL_NOT_CONNECTED');
+    } finally {
+      env.GMAIL_SYNC_LABEL = originalLabel;
+    }
   });
 });

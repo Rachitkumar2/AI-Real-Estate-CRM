@@ -103,7 +103,8 @@ export const aiController = {
         req.user!.organizationId,
         req.user!.userId,
         String(req.params.id),
-        req.body
+        req.body,
+        req.user!.role
       );
       res.status(200).json({ success: true, data });
     } catch (err) {

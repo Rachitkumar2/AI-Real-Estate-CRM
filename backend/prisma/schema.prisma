@@ -18,6 +18,7 @@ enum UserRole {
 
 enum LeadSource {
   PORTAL
+  PUBLIC_ENQUIRY
   WHATSAPP
   SMS
   CALL
@@ -129,6 +130,16 @@ enum SiteVisitStatus {
   NO_SHOW
 }
 
+enum SiteVisitReminderStatus {
+  PENDING
+  PROCESSING
+  SENT
+  DELIVERED
+  FAILED
+  BLOCKED
+  CANCELLED
+}
+
 enum WebhookStatus {
   RECEIVED
   PROCESSED
@@ -175,6 +186,7 @@ model Organization {
   id        String   @id @default(uuid())
   name      String
   slug      String   @unique
+  publicEnquirySlug String? @unique
   timezone  String   @default("Asia/Kolkata")
   currency  String   @default("INR")
   createdAt DateTime @default(now())
@@ -189,6 +201,7 @@ model Organization {
   callRecordings   CallRecording[]
   tasks            Task[]
   siteVisits       SiteVisit[]
+  siteVisitReminders SiteVisitReminder[]
   stageHistories   StageHistory[]
   webhookEvents    WebhookEvent[]
   aiInsights       AIInsight[]
@@ -219,6 +232,7 @@ model User {
   stageChanges      StageHistory[]
   reviewedInsights  AIInsight[]    @relation("InsightReviewer")
   activities        Activity[]
+  inboxReadCursors  InboxReadCursor[]
 
   @@index([organizationId])
 }
@@ -245,12 +259,14 @@ model Lead {
   stage                LeadStage    @default(NEW)
   lostReason           String?
   isDuplicateFlagged   Boolean      @default(false)
+  publicEnquiryKey     String?      @unique
   nextFollowUpAt       DateTime?
   firstResponseAt      DateTime?
   lastContactAt        DateTime?
-  consentWhatsApp      Boolean      @default(true)
-  consentSms           Boolean      @default(true)
-  consentEmail         Boolean      @default(true)
+  consentWhatsApp      Boolean      @default(false)
+  consentSms           Boolean      @default(false)
+  consentEmail         Boolean      @default(false)
+  consentCall          Boolean      @default(false)
   consentCallRecording Boolean      @default(false)
   createdAt            DateTime     @default(now())
   updatedAt            DateTime     @updatedAt
@@ -262,6 +278,7 @@ model Lead {
   calls          Call[]
   tasks          Task[]
   siteVisits     SiteVisit[]
+  consentHistory ConsentHistory[]
   stageHistories StageHistory[]
   aiInsights     AIInsight[]
   activities     Activity[]
@@ -357,6 +374,16 @@ model Communication {
   @@index([organizationId, provider, gmailRelevance])
   @@index([provider, providerMessageId])
   @@unique([organizationId, provider, providerMessageId])
+}
+
+model InboxReadCursor {
+  userId          String
+  conversationKey String
+  through         DateTime
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, conversationKey])
 }
 
 model GmailConnection {
@@ -464,10 +491,53 @@ model SiteVisit {
   lead         Lead         @relation(fields: [leadId], references: [id], onDelete: Cascade)
   property     Property     @relation(fields: [propertyId], references: [id], onDelete: Cascade)
   assignedTo   User?        @relation("SiteVisitAssignee", fields: [assignedToId], references: [id], onDelete: SetNull)
+  reminders     SiteVisitReminder[]
 
   @@index([organizationId, scheduledAt])
   @@index([leadId])
   @@index([propertyId])
+}
+
+model SiteVisitReminder {
+  id                String                  @id @default(uuid())
+  organizationId    String
+  siteVisitId       String
+  scheduledAt       DateTime
+  sendAt            DateTime
+  channel           CommunicationChannel
+  status            SiteVisitReminderStatus @default(PENDING)
+  provider          String?
+  providerMessageId String?
+  failureReason     String?
+  attempts          Int                     @default(0)
+  attemptedAt       DateTime?
+  sentAt            DateTime?
+  failedAt          DateTime?
+  deliveredAt       DateTime?
+  createdAt         DateTime                @default(now())
+  updatedAt         DateTime                @updatedAt
+
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  siteVisit SiteVisit @relation(fields: [siteVisitId], references: [id], onDelete: Cascade)
+
+  @@unique([siteVisitId, scheduledAt])
+  @@index([organizationId, status, sendAt])
+  @@index([provider, providerMessageId])
+}
+
+model ConsentHistory {
+  id             String               @id @default(uuid())
+  organizationId String
+  leadId         String
+  channel        CommunicationChannel
+  allowed        Boolean
+  source         String?
+  changedById    String?
+  createdAt      DateTime             @default(now())
+
+  lead Lead @relation(fields: [leadId], references: [id], onDelete: Cascade)
+
+  @@index([organizationId, leadId, createdAt])
 }
 
 model StageHistory {

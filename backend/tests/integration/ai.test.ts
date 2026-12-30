@@ -243,13 +243,45 @@ describe('Gemini AI Intelligence & Approval Workflow APIs', () => {
 
     // Applying with confirmed dueAt creates Task
     const confirmedDue = new Date(Date.now() + 24 * 3600 * 1000).toISOString();
-    const applyRes = await request(app)
+    const apply = () => request(app)
       .post(`/api/v1/ai/insights/${insightId}/review`)
       .set('Authorization', `Bearer ${horizonAgentToken}`)
-      .send({ decision: 'APPLY', dueAt: confirmedDue });
-    expect(applyRes.status).toBe(200);
-    expect(applyRes.body.data.appliedRecord.id).toBeDefined();
-    createdTaskIds.push(applyRes.body.data.appliedRecord.id);
+      .send({ decision: 'APPLY', dueAt: confirmedDue, title: 'Edited site visit follow-up', description: 'Confirm the exact time with Kabir.' });
+    const results = await Promise.all([apply(), apply()]);
+    const applyRes = results.find((result) => result.status === 200)!;
+    if (applyRes?.body.data?.appliedRecord?.id) createdTaskIds.push(applyRes.body.data.appliedRecord.id);
+    expect(results.map((result) => result.status).sort()).toEqual([200, 409]);
+    const stored = await prisma.task.findUniqueOrThrow({ where: { id: applyRes.body.data.appliedRecord.id } });
+    expect(stored).toMatchObject({ title: 'Edited site visit follow-up', description: 'Confirm the exact time with Kabir.', leadId: kabirLeadId });
+    expect(stored.dueAt.toISOString()).toBe(confirmedDue);
+  });
+
+  it('validates guided draft input and includes agent instructions, tone and lead context without sending', async () => {
+    const spy = jest.spyOn(geminiClient, 'generateStructuredJson').mockResolvedValueOnce({
+      model: 'fixture-model', data: { channel: 'WHATSAPP', language: 'hinglish', subject: null,
+        draftMessage: 'Aap kaunsa site visit slot prefer karenge?', tone: 'formal', cautions: [] },
+    });
+    try {
+      const draft = (body: object) => request(app).post(`/api/v1/ai/leads/${kabirLeadId}/suggest-reply`)
+        .set('Authorization', `Bearer ${horizonAgentToken}`).send(body);
+      expect((await draft({ instructions: '   ', tone: 'formal' })).status).toBe(400);
+      expect((await draft({ instructions: 'a'.repeat(1001) })).status).toBe(400);
+      expect((await draft({ instructions: 'Ask about booking.', tone: 'unknown' })).status).toBe(400);
+      expect(spy).not.toHaveBeenCalled();
+      const before = await prisma.communication.count({ where: { leadId: kabirLeadId } });
+      const instructions = 'Ask about the preferred site visit date.';
+      const result = await draft({ instructions, channel: 'WHATSAPP', language: 'hinglish', tone: 'formal' });
+      if (result.body.data?.id) createdInsightIds.push(result.body.data.id);
+      expect(result.status).toBe(201);
+      expect(spy).toHaveBeenCalledTimes(1);
+      expect(spy.mock.calls[0][0].prompt).toContain(instructions);
+      expect(spy.mock.calls[0][0].prompt).toContain('formal tone');
+      expect(spy.mock.calls[0][0].prompt).toContain('Kabir Malhotra');
+      expect(result.body.data.reviewStatus).toBe('PENDING_REVIEW');
+      expect(await prisma.communication.count({ where: { leadId: kabirLeadId } })).toBe(before);
+    } finally {
+      spy.mockRestore();
+    }
   });
 
   it('POST /match-properties filters out hallucinated property IDs and grounds results in tenant inventory', async () => {

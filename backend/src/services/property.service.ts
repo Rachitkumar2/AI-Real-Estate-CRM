@@ -97,7 +97,7 @@ export const propertyService = {
     await prisma.property.delete({ where: { id } });
   },
 
-  async matchPropertiesForLead(organizationId: string, leadId: string) {
+  async matchPropertiesForLead(organizationId: string, leadId: string, requirementsOnly = false) {
     const lead = await prisma.lead.findFirst({
       where: { id: leadId, organizationId },
     });
@@ -116,11 +116,21 @@ export const propertyService = {
       .toLowerCase()
       .split(/[\s,]+/)
       .filter((t) => t.length > 2);
+    const normalizeLocation = (value: string) => value.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+    const requiredAreas = (lead.location ?? '').split(',').map(normalizeLocation).filter(Boolean);
 
     const minBudget = lead.minBudget ? Number(lead.minBudget) : null;
     const maxBudget = lead.maxBudget ? Number(lead.maxBudget) : null;
 
     const scored = availableProperties
+      .filter((prop) => !requirementsOnly || (
+        (!lead.propertyType || prop.propertyType === lead.propertyType) &&
+        requiredAreas.every((area) => ` ${normalizeLocation(prop.location)} `.includes(` ${area} `)) &&
+        ((minBudget === null && maxBudget === null) || (
+          prop.currency === lead.currency &&
+          Number(prop.price) >= (minBudget ?? 0) && Number(prop.price) <= (maxBudget ?? Infinity)
+        ))
+      ))
       .map((prop) => {
         let score = 0;
         const reasons: string[] = ['Available in active inventory'];
@@ -169,7 +179,7 @@ export const propertyService = {
           reasons,
         };
       })
-      .filter((item) => item.matchScore >= 30)
+      .filter((item) => requirementsOnly || item.matchScore >= 30)
       .sort((a, b) => b.matchScore - a.matchScore);
 
     return {

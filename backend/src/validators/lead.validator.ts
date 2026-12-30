@@ -57,6 +57,11 @@ export const listLeadsSchema = {
     stage: z.nativeEnum(LeadStage).optional(),
     priority: z.nativeEnum(Priority).optional(),
     location: z.string().trim().optional(),
+    locationExact: z.literal('true').optional(),
+    locationMissing: z.literal('true').optional(),
+    propertyId: z.string().uuid().optional(),
+    startDate: z.coerce.date().optional(),
+    endDate: z.coerce.date().optional(),
     dueBefore: z.coerce.date().optional(),
     dueAfter: z.coerce.date().optional(),
     page: z.coerce.number().int().min(1).default(1),
@@ -77,6 +82,28 @@ export const assignLeadSchema = {
   }),
 };
 
+const consentChannels = z.object({
+  WHATSAPP: z.boolean().optional(),
+  SMS: z.boolean().optional(),
+  EMAIL: z.boolean().optional(),
+  CALL: z.boolean().optional(),
+});
+
+const consentUpdate = consentChannels.extend({
+  source: z.enum(['EMAIL_REPLY', 'PHONE_CONVERSATION', 'MESSAGING_CONVERSATION', 'WRITTEN_FORM', 'IN_PERSON', 'OTHER']).optional(),
+  expectedContact: z.string().trim().min(1).max(254).nullable().optional(),
+}).strict().superRefine(({ source, expectedContact, ...channels }, context) => {
+  const count = Object.keys(channels).length;
+  if (!count) context.addIssue({ code: z.ZodIssueCode.custom, message: 'Select at least one consent channel.' });
+  if ((source !== undefined || expectedContact !== undefined) && (count !== 1 || !source || expectedContact === undefined)) {
+    context.addIssue({ code: z.ZodIssueCode.custom, message: 'Provide a source and current contact for one consent channel.' });
+  }
+});
+
+export type LeadConsentUpdate = z.infer<typeof consentUpdate>;
+
+export const updateLeadConsentSchema = { params: uuidParam, body: consentUpdate };
+
 export const updateLeadStageSchema = {
   params: uuidParam,
   body: z.object({
@@ -91,5 +118,14 @@ export const addLeadNoteSchema = {
   body: z.object({
     title: z.string().trim().min(1).max(150).default('Agent note'),
     description: z.string().trim().min(1).max(2000),
+    meetingAt: z.string().datetime({ offset: true }).optional(),
   }),
+};
+
+export const resolveLeadDuplicateSchema = {
+  params: uuidParam,
+  body: z.discriminatedUnion('decision', [
+    z.object({ decision: z.literal('KEEP_SEPARATE') }).strict(),
+    z.object({ decision: z.literal('LINK_EXISTING'), relatedLeadId: z.string().uuid() }).strict(),
+  ]),
 };

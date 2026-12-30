@@ -29,10 +29,28 @@ export const callController = {
     }
   },
 
+  async reconcile(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const call = await callService.reconcileCall(req.user!.organizationId, String(req.params.id));
+      res.status(200).json({ success: true, data: call });
+    } catch (error) {
+      next(error);
+    }
+  },
+
+  async saveNotes(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const call = await callService.saveNotes(req.user!.organizationId, String(req.params.id), req.user!.userId, req.body);
+      res.status(200).json({ success: true, data: call });
+    } catch (error) {
+      next(error);
+    }
+  },
+
   async recording(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
       const recording = await callService.getRecording(req.user!.organizationId, String(req.params.id));
-      res.status(200).type(recording.contentType).send(recording.body);
+      res.status(200).set('Cache-Control', 'private, no-store').type(recording.contentType).send(recording.body);
     } catch (error) {
       next(error);
     }

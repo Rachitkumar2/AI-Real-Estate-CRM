@@ -9,11 +9,15 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
   const app = createApp();
   let horizonAgentToken = '';
   let apexManagerToken = '';
-  let priyaLeadId = '';
+  let fixtureLeadId = '';
   const testMessageSid = `SM_TEST_WA_${Date.now()}`;
   const testInboundSid = `SM_TEST_INBOUND_${Date.now()}`;
   const originalAuthToken = env.TWILIO_AUTH_TOKEN;
   const originalWebhookBase = env.WEBHOOK_BASE_URL;
+  const originalRoutes = env.INBOUND_PROVIDER_ROUTES;
+  const originalAccount = env.TWILIO_ACCOUNT_SID;
+  const accountId = 'AC_whatsapp_fixture';
+  const destination = '+14155238886';
 
   beforeAll(async () => {
     // Set deterministic test token for real HMAC-SHA1 Twilio signature verification
@@ -34,23 +38,22 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
     horizonAgentToken = ha.body.data.accessToken;
     apexManagerToken = am.body.data.accessToken;
 
-    const leadsRes = await request(app)
-      .get('/api/v1/leads?search=Priya')
-      .set('Authorization', `Bearer ${horizonAgentToken}`);
-    priyaLeadId = leadsRes.body.data[0].id;
+    const organizationId = ha.body.data.organization.id;
+    const lead = await prisma.lead.create({ data: { organizationId, fullName: 'WHATSAPP Fixture',
+      phone: '+12025550173', consentWhatsApp: true,
+      consentHistory: { create: { organizationId, channel: 'WHATSAPP', allowed: true } } } });
+    fixtureLeadId = lead.id;
+    env.TWILIO_ACCOUNT_SID = accountId;
+    env.INBOUND_PROVIDER_ROUTES = JSON.stringify([{ provider: 'twilio_whatsapp', accountId, destination, organizationId: ha.body.data.organization.id }]);
   });
 
   afterAll(async () => {
     env.TWILIO_AUTH_TOKEN = originalAuthToken;
     env.WEBHOOK_BASE_URL = originalWebhookBase;
+    env.TWILIO_ACCOUNT_SID = originalAccount;
+    env.INBOUND_PROVIDER_ROUTES = originalRoutes;
 
-    await prisma.activity.deleteMany({
-      where: {
-        leadId: priyaLeadId,
-        title: { in: ['WhatsApp message sent', 'WhatsApp message received'] },
-        createdAt: { gte: new Date(Date.now() - 5 * 60 * 1000) },
-      },
-    });
+    await prisma.activity.deleteMany({ where: { leadId: fixtureLeadId } });
     await prisma.communication.deleteMany({
       where: { providerMessageId: { in: [testMessageSid, testInboundSid] } },
     });
@@ -61,6 +64,7 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
         },
       },
     });
+    if (fixtureLeadId) await prisma.lead.delete({ where: { id: fixtureLeadId } });
     await prisma.$disconnect();
   });
 
@@ -69,12 +73,39 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
       .post('/api/v1/communications/whatsapp/send')
       .set('Authorization', `Bearer ${apexManagerToken}`)
       .send({
-        leadId: priyaLeadId,
+        leadId: fixtureLeadId,
         body: 'Cross-tenant test',
       });
 
     expect(res.status).toBe(404);
     expect(res.body.error.code).toBe('LEAD_NOT_FOUND');
+  });
+
+  it('lists only approved provider templates in the current workspace and validates variables before dispatch', async () => {
+    const { organizationId } = await prisma.lead.findUniqueOrThrow({ where: { id: fixtureLeadId }, select: { organizationId: true } });
+    const name = `approved-template-${testMessageSid}`;
+    const records = await prisma.messageTemplate.createManyAndReturn({ data: [
+      { organizationId, name, channel: 'WHATSAPP', body: 'Your visit starts at {{1}}.', providerTemplateId: `HX${'1'.repeat(32)}`, isApproved: true },
+      { organizationId, name: `${name}-draft`, channel: 'WHATSAPP', body: 'Draft.', providerTemplateId: `HX${'2'.repeat(32)}`, isApproved: false },
+    ], select: { id: true } });
+    const templatesPath = '/api/v1/communications/whatsapp/templates';
+    try {
+      const local = await request(app).get(templatesPath).set('Authorization', `Bearer ${horizonAgentToken}`);
+      expect(local.status).toBe(200);
+      expect(local.body.data.filter((template: { name: string }) => template.name.startsWith(name))).toEqual([
+        { name, body: 'Your visit starts at {{1}}.', variables: ['1'] },
+      ]);
+      const foreign = await request(app).get(templatesPath).set('Authorization', `Bearer ${apexManagerToken}`);
+      expect(foreign.status).toBe(200);
+      expect(foreign.body.data.some((template: { name: string }) => template.name.startsWith(name))).toBe(false);
+
+      const invalid = await request(app).post('/api/v1/communications/whatsapp/send')
+        .set('Authorization', `Bearer ${horizonAgentToken}`).send({ leadId: fixtureLeadId, templateName: name });
+      expect(invalid.status).toBe(400);
+      expect(invalid.body.error.code).toBe('TEMPLATE_VARIABLES_INVALID');
+    } finally {
+      await prisma.messageTemplate.deleteMany({ where: { id: { in: records.map(({ id }) => id) } } });
+    }
   });
 
   it('POST /api/v1/communications/whatsapp/send should persist outbound message and activity', async () => {
@@ -90,7 +121,7 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
       .post('/api/v1/communications/whatsapp/send')
       .set('Authorization', `Bearer ${horizonAgentToken}`)
       .send({
-        leadId: priyaLeadId,
+        leadId: fixtureLeadId,
         body: 'Automated test WhatsApp message for Demo Residence A',
       });
 
@@ -101,18 +132,18 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
     expect(spy).toHaveBeenCalledTimes(1);
 
     const history = await request(app)
-      .get(`/api/v1/communications/lead/${priyaLeadId}`)
+      .get(`/api/v1/communications/lead/${fixtureLeadId}?channel=WHATSAPP`)
       .set('Authorization', `Bearer ${horizonAgentToken}`);
     const activityInbox = await request(app)
       .get('/api/v1/communications/inbox?channel=ACTIVITY&limit=100')
       .set('Authorization', `Bearer ${horizonAgentToken}`);
     const communication = history.body.data.find((item: any) => item.kind === 'COMMUNICATION' && item.providerMessageId === testMessageSid);
-    const activity = activityInbox.body.data.find((item: any) => item.kind === 'ACTIVITY' && item.metadata?.providerMessageId === testMessageSid);
+    const activity = await prisma.activity.findFirst({ where: { leadId: fixtureLeadId, type: 'WHATSAPP',
+      metadata: { path: ['providerMessageId'], equals: testMessageSid } } });
     expect(communication).toBeDefined();
-    expect(activity?.linkedCommunicationId).toBe(communication.id);
-    const visibleConversationItems = history.body.data.filter((item: any) => item.kind !== 'ACTIVITY' || !item.linkedCommunicationId);
-    expect(visibleConversationItems.filter((item: any) => item.providerMessageId === testMessageSid)).toHaveLength(1);
-    expect(visibleConversationItems.filter((item: any) => item.kind === 'ACTIVITY' && item.linkedCommunicationId === communication.id)).toHaveLength(0);
+    expect(activity).not.toBeNull();
+    expect(activityInbox.body.data.some((item: { type: string }) => item.type === 'WHATSAPP')).toBe(false);
+    expect(history.body.data.filter((item: any) => item.providerMessageId === testMessageSid)).toHaveLength(1);
     spy.mockRestore();
   });
 
@@ -122,7 +153,7 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
       .type('form')
       .send({
         MessageSid: testInboundSid,
-        From: 'whatsapp:+919876543001',
+        From: 'whatsapp:+12025550173',
         Body: 'Unsigned request',
       });
 
@@ -135,7 +166,9 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
     const fullUrl = `${env.WEBHOOK_BASE_URL}${path}`;
     const formPayload = {
       MessageSid: testInboundSid,
-      From: 'whatsapp:+919876543001',
+      AccountSid: accountId,
+      To: `whatsapp:${destination}`,
+      From: 'whatsapp:+12025550173',
       Body: 'Yes, Sunday 11 AM works for the site visit!',
       ProfileName: 'Priya Mehta',
     };
@@ -170,18 +203,18 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
     expect(count).toBe(1);
 
     const inboundCommunication = await prisma.communication.findFirst({ where: { providerMessageId: testInboundSid } });
-    expect(inboundCommunication).toBeDefined();
+    if (!inboundCommunication?.leadId) throw new Error('Expected the inbound WhatsApp record to be linked to a lead');
     const history = await request(app)
-      .get(`/api/v1/communications/lead/${inboundCommunication!.leadId}`)
+      .get(`/api/v1/communications/lead/${inboundCommunication.leadId}?channel=WHATSAPP`)
       .set('Authorization', `Bearer ${horizonAgentToken}`);
     const activityInbox = await request(app)
       .get('/api/v1/communications/inbox?channel=ACTIVITY&limit=100')
       .set('Authorization', `Bearer ${horizonAgentToken}`);
-    const inboundActivity = activityInbox.body.data.find((item: any) => item.kind === 'ACTIVITY' && item.metadata?.providerMessageId === testInboundSid);
-    expect(inboundActivity?.linkedCommunicationId).toBe(inboundCommunication!.id);
-    const visibleConversationItems = history.body.data.filter((item: any) => item.kind !== 'ACTIVITY' || !item.linkedCommunicationId);
-    expect(visibleConversationItems.filter((item: any) => item.providerMessageId === testInboundSid)).toHaveLength(1);
-    expect(visibleConversationItems.filter((item: any) => item.kind === 'ACTIVITY' && item.linkedCommunicationId === inboundCommunication!.id)).toHaveLength(0);
+    const inboundActivity = await prisma.activity.findFirst({ where: { leadId: inboundCommunication.leadId, type: 'WHATSAPP',
+      metadata: { path: ['providerMessageId'], equals: testInboundSid } } });
+    expect(inboundActivity).not.toBeNull();
+    expect(activityInbox.body.data.some((item: { type: string }) => item.type === 'WHATSAPP')).toBe(false);
+    expect(history.body.data.filter((item: any) => item.providerMessageId === testInboundSid)).toHaveLength(1);
   });
 
   it('POST /api/v1/webhooks/whatsapp/status should update delivery status idempotently', async () => {
@@ -190,6 +223,7 @@ describe('Twilio WhatsApp Sandbox & Webhook Security APIs', () => {
     const formPayload = {
       MessageSid: testMessageSid,
       MessageStatus: 'delivered',
+      AccountSid: accountId,
     };
 
     const signature = twilio.getExpectedTwilioSignature(

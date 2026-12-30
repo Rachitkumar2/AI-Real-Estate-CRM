@@ -18,6 +18,7 @@ type Mode = 'detail' | 'create' | 'edit' | 'assign' | 'delete';
 
 interface Props {
   taskId?: string;
+  initialLead?: Lead;
   isManager: boolean;
   userId?: string;
   assignees: TaskAssignee[];
@@ -25,7 +26,7 @@ interface Props {
   onChanged: (message: string) => void;
 }
 
-export function TaskDialog({ taskId, isManager, userId, assignees, onClose, onChanged }: Props) {
+export function TaskDialog({ taskId, initialLead, isManager, userId, assignees, onClose, onChanged }: Props) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [mode, setMode] = useState<Mode>(taskId ? 'detail' : 'create');
   const [task, setTask] = useState<Task>();
@@ -40,7 +41,7 @@ export function TaskDialog({ taskId, isManager, userId, assignees, onClose, onCh
   const [priority, setPriority] = useState<TaskPriority>('MEDIUM');
   const [status, setStatus] = useState<TaskStatus>('PENDING');
   const [assigneeId, setAssigneeId] = useState('');
-  const [lead, setLead] = useState<Lead>();
+  const [lead, setLead] = useState<Lead | undefined>(initialLead);
   const [leadSearch, setLeadSearch] = useState('');
   const [leads, setLeads] = useState<Lead[]>([]);
   const [leadLoading, setLeadLoading] = useState(false);

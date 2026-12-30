@@ -21,6 +21,8 @@ import {
   summaryOutputSchema,
 } from '../ai/ai.schemas';
 import { aiRepository } from '../repositories/ai.repository';
+import { propertyService } from './property.service';
+import type { SuggestReplyInput } from '../validators/ai.validator';
 
 const sanitizeLeadForPrompt = (ctx: NonNullable<Awaited<ReturnType<typeof aiRepository.getLeadContext>>>) => ({
   lead: {
@@ -302,15 +304,23 @@ export const aiService = {
   async suggestReply(
     organizationId: string,
     leadId: string,
-    input: { channel: 'WHATSAPP' | 'SMS' | 'EMAIL'; language: 'en' | 'hi' | 'hinglish' }
+    input: SuggestReplyInput
   ) {
-    const ctx = await aiRepository.getLeadContext(organizationId, leadId);
+    const ctx = await aiRepository.getLeadContext(organizationId, leadId, input.instructions ? input.channel : undefined);
     if (!ctx) throw new AppError('Lead not found', 404, 'LEAD_NOT_FOUND');
 
+    const context = sanitizeLeadForPrompt(ctx);
+    const matched = input.instructions ? (await propertyService.matchPropertiesForLead(organizationId, leadId, true)).matches : [];
     const prompt = buildSuggestedReplyPrompt(
-      sanitizeLeadForPrompt(ctx),
+      {
+        ...(input.instructions ? { lead: context.lead, communications: ctx.communications } : context),
+        linkedProperties: ctx.lead.properties.map(({ property, status }) => ({ ...property, status })),
+        availableMatches: matched.slice(0, 5).map(({ property: { title, location, propertyType, bedrooms, price, currency } }) =>
+          ({ title, location, propertyType, bedrooms, price, currency, availability: 'AVAILABLE' })),
+      },
       input.channel,
-      input.language
+      input.language,
+      input
     );
     const { data, model } = await geminiClient.generateStructuredJson({
       systemInstruction: BASE_SAFETY_SYSTEM_INSTRUCTION,
@@ -323,7 +333,7 @@ export const aiService = {
       leadId,
       type: AIInsightType.SUGGESTED_REPLY,
       model,
-      inputRefs: { channel: input.channel, language: input.language },
+      inputRefs: { channel: input.channel, language: input.language, ...(input.tone ? { tone: input.tone } : {}) },
       output: data as Prisma.InputJsonValue,
     });
   },
@@ -437,39 +447,37 @@ export const aiService = {
       dueAt?: Date;
       title?: string;
       description?: string;
-    }
+    },
+    role: 'MANAGER' | 'AGENT'
   ) {
     const insight = await aiRepository.findInsightById(organizationId, insightId);
     if (!insight) {
       throw new AppError('AI insight not found', 404, 'AI_INSIGHT_NOT_FOUND');
     }
 
-    if (input.decision === 'REJECT') {
-      return prisma.aIInsight.update({
-        where: { id: insight.id },
+    if (input.decision !== 'APPLY') {
+      const reviewed = await prisma.aIInsight.updateMany({
+        where: { id: insight.id, organizationId, reviewStatus: { not: AIReviewStatus.APPLIED } },
         data: {
-          reviewStatus: AIReviewStatus.REJECTED,
+          reviewStatus: input.decision === 'REJECT' ? AIReviewStatus.REJECTED : AIReviewStatus.APPROVED,
           reviewedById: userId,
           reviewedAt: new Date(),
         },
-        include: { lead: { select: { id: true, fullName: true, stage: true, phone: true } } },
       });
-    }
-
-    if (input.decision === 'APPROVE') {
-      return prisma.aIInsight.update({
+      if (!reviewed.count) throw new AppError('This insight has already been applied', 409, 'INSIGHT_ALREADY_REVIEWED');
+      return prisma.aIInsight.findUniqueOrThrow({
         where: { id: insight.id },
-        data: {
-          reviewStatus: AIReviewStatus.APPROVED,
-          reviewedById: userId,
-          reviewedAt: new Date(),
-        },
         include: { lead: { select: { id: true, fullName: true, stage: true, phone: true } } },
       });
     }
 
     // APPLY decision: requires explicit agent review and updates CRM safely
     return prisma.$transaction(async (tx) => {
+      const claimed = await tx.aIInsight.updateMany({
+        where: { id: insight.id, organizationId, reviewStatus: { in: [AIReviewStatus.PENDING_REVIEW, AIReviewStatus.APPROVED] } },
+        data: { reviewStatus: AIReviewStatus.APPLIED, reviewedById: userId, reviewedAt: new Date() },
+      });
+      if (!claimed.count) throw new AppError('This insight has already been applied or rejected', 409, 'INSIGHT_ALREADY_REVIEWED');
       let appliedRecord: unknown = null;
       const out = insight.output as Record<string, any>;
 
@@ -520,17 +528,18 @@ export const aiService = {
             ? out.priority
             : Priority.MEDIUM;
 
-        appliedRecord = await tx.task.create({
+        const task = await tx.task.create({
           data: {
             organizationId,
             leadId: insight.leadId,
-            assignedToId: insight.lead.ownerId ?? userId,
+            assignedToId: role === 'AGENT' ? userId : insight.lead.ownerId ?? userId,
             title: taskTitle,
             description: taskDescription,
             dueAt: resolvedDue,
             priority: taskPriority,
           },
         });
+        appliedRecord = task;
 
         await tx.activity.create({
           data: {
@@ -540,18 +549,13 @@ export const aiService = {
             type: ActivityType.TASK,
             title: 'AI suggested task created',
             description: `${taskTitle} (due ${resolvedDue.toISOString()})`,
-            metadata: { insightId: insight.id },
+            metadata: { insightId: insight.id, taskId: task.id },
           },
         });
       }
 
-      const updatedInsight = await tx.aIInsight.update({
+      const updatedInsight = await tx.aIInsight.findUniqueOrThrow({
         where: { id: insight.id },
-        data: {
-          reviewStatus: AIReviewStatus.APPLIED,
-          reviewedById: userId,
-          reviewedAt: new Date(),
-        },
         include: { lead: { select: { id: true, fullName: true, stage: true, phone: true } } },
       });
 

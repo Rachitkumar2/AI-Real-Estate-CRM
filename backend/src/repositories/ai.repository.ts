@@ -1,9 +1,9 @@
-import { AIInsightType, AIReviewStatus, Prisma, PropertyAvailability } from '@prisma/client';
+import { AIInsightType, AIReviewStatus, CommunicationChannel, Prisma, PropertyAvailability } from '@prisma/client';
 import { prisma } from '../config/prisma';
 import { visibleCommunication } from '../services/gmail.visibility';
 
 export const aiRepository = {
-  async getLeadContext(organizationId: string, leadId: string) {
+  async getLeadContext(organizationId: string, leadId: string, channel?: CommunicationChannel) {
     const lead = await prisma.lead.findFirst({
       where: { id: leadId, organizationId },
       include: {
@@ -33,7 +33,8 @@ export const aiRepository = {
 
     const [communications, activities, tasks, siteVisits, calls] = await Promise.all([
       prisma.communication.findMany({
-        where: { organizationId, leadId, ...visibleCommunication },
+        where: { organizationId, leadId, ...visibleCommunication,
+          ...(channel ? { channel } : {}) },
         orderBy: { createdAt: 'desc' },
         take: 25,
         select: {

@@ -7,6 +7,8 @@ module.exports = {
     }],
   },
   testEnvironment: 'node',
+  testTimeout: 30000,
+  setupFiles: ['<rootDir>/tests/setup.cjs'],
   roots: ['<rootDir>/tests'],
   testMatch: ['**/*.test.ts'],
   moduleNameMapper: {

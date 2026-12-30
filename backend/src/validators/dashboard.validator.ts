@@ -9,6 +9,7 @@ export const dashboardFilterSchema = {
       ownerId: z.string().uuid('Invalid owner ID').optional(),
       source: z.nativeEnum(LeadSource).optional(),
       location: z.string().trim().max(150).optional(),
+      propertyId: z.string().uuid('Invalid property ID').optional(),
     })
     .refine(
       (q) => !q.startDate || !q.endDate || q.startDate.getTime() <= q.endDate.getTime(),

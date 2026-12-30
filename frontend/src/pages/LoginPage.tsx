@@ -1,13 +1,13 @@
 import { useState, type FormEvent } from 'react';
 import { ArrowRight, Building2, LockKeyhole, Mail, ShieldCheck, UserRound } from 'lucide-react';
-import { Navigate, useLocation, useNavigate } from 'react-router-dom';
+import { Navigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { ApiError } from '../services/api/client';
 
 export function LoginPage() {
   const { login, register, isAuthenticated } = useAuth();
-  const navigate = useNavigate();
   const location = useLocation();
+  const navigationState = location.state as { from?: string; passwordChanged?: boolean } | null;
 
   const [mode, setMode] = useState<'login' | 'signup'>('login');
   const [fullName, setFullName] = useState('');
@@ -18,7 +18,7 @@ export function LoginPage() {
   const [error, setError] = useState('');
   const [isSubmitting, setIsSubmitting] = useState(false);
 
-  if (isAuthenticated) return <Navigate to="/" replace />;
+  if (isAuthenticated) return <Navigate to={navigationState?.from ?? '/'} replace />;
 
   const switchMode = (nextMode: 'login' | 'signup') => {
     setMode(nextMode);
@@ -60,8 +60,6 @@ export function LoginPage() {
           password,
         });
       }
-      const from = (location.state as { from?: string } | null)?.from ?? '/';
-      navigate(from, { replace: true });
     } catch (caught) {
       setError(
         caught instanceof ApiError
@@ -77,38 +75,24 @@ export function LoginPage() {
 
   return (
     <div className="grid min-h-screen overflow-x-hidden bg-slate-950 lg:grid-cols-[1.05fr_0.95fr]">
-      <section className="relative hidden overflow-hidden px-12 py-14 text-white lg:flex lg:flex-col lg:justify-between">
-        <div className="absolute -left-32 -top-32 h-96 w-96 rounded-full bg-teal-700/30 blur-3xl" />
+      <section className="dashboard-header-art relative hidden overflow-hidden px-12 py-14 text-white lg:flex lg:flex-col lg:justify-between">
         <div className="relative flex items-center gap-3">
           <div className="grid h-10 w-10 place-items-center rounded-xl bg-teal-500 text-sm font-bold">EF</div>
           <span className="font-semibold tracking-tight">EstateFlow</span>
         </div>
         <div className="relative max-w-xl">
-          <p className="mb-5 text-sm font-medium uppercase tracking-[0.2em] text-teal-300">
-            Real estate, in focus
-          </p>
           <h1 className="text-5xl font-semibold leading-[1.08] tracking-tight">
             Move every relationship forward.
           </h1>
           <p className="mt-6 max-w-md text-base leading-7 text-slate-300">
             A focused workspace for property teams to understand demand, stay on top of follow-ups, and turn conversations into site visits.
           </p>
-          <div className="mt-10 grid max-w-md grid-cols-2 gap-3">
-            <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-              <p className="text-2xl font-semibold">360°</p>
-              <p className="mt-1 text-xs text-slate-400">customer context</p>
-            </div>
-            <div className="rounded-2xl border border-white/10 bg-white/5 p-4">
-              <p className="text-2xl font-semibold">1 place</p>
-              <p className="mt-1 text-xs text-slate-400">for your pipeline</p>
-            </div>
-          </div>
         </div>
-        <p className="relative text-xs text-slate-500">Secure access for your organization</p>
+        <p className="relative text-xs text-slate-300">Secure access for your organization</p>
       </section>
 
-      <main className="flex min-h-screen items-center justify-center overflow-y-auto bg-slate-50 px-4 py-8 sm:px-10 sm:py-12">
-        <div className="w-full max-w-md min-w-0">
+      <main className="flex min-h-screen items-center justify-center overflow-y-auto bg-slate-100 px-4 py-8 sm:px-10 sm:py-12">
+        <div className="card w-full max-w-md min-w-0 sm:p-8">
           <div className="mb-8 lg:hidden">
             <div className="mb-6 grid h-10 w-10 place-items-center rounded-xl bg-teal-700 text-sm font-bold text-white">EF</div>
             <p className="text-sm font-medium uppercase tracking-[0.18em] text-teal-700">EstateFlow CRM</p>
@@ -152,6 +136,11 @@ export function LoginPage() {
           </div>
 
           <form onSubmit={(event) => void submit(event)} className="space-y-4">
+            {mode === 'login' && navigationState?.passwordChanged && (
+              <p role="status" className="rounded-xl bg-teal-50 p-3 text-sm text-teal-800">
+                Password changed. Sign in with your new password.
+              </p>
+            )}
             {mode === 'signup' && (
               <>
                 <label className="block">

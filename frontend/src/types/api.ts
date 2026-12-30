@@ -8,6 +8,20 @@ export interface Organization {
   currency: string;
 }
 
+export type WorkspaceSettingsInput = Pick<Organization, 'name' | 'timezone' | 'currency'>;
+
+export interface TeamMember {
+  id: string;
+  name: string;
+  email: string;
+  role: UserRole;
+  isActive: boolean;
+  createdAt: string;
+}
+
+export type AgentProfileInput = Pick<TeamMember, 'name' | 'email'>;
+export type CreateAgentInput = AgentProfileInput & { password: string };
+
 export interface User {
   id: string;
   name: string;
@@ -33,6 +47,7 @@ export interface Lead {
   email?: string | null;
   priority: 'LOW' | 'MEDIUM' | 'HIGH';
   stage: string;
+  lostReason?: string | null;
   source?: string | null;
   leadScore: number;
   ownerId?: string | null;
@@ -44,12 +59,33 @@ export interface Lead {
   currency?: string | null;
   intent?: string | null;
   timeframe?: string | null;
+  preferences?: Record<string, unknown> | null;
   tags?: string[];
   lastContactAt?: string | null;
+  isDuplicateFlagged?: boolean;
   nextFollowUpAt?: string | null;
   createdAt: string;
   updatedAt: string;
+  consentWhatsApp?: boolean;
+  consentSms?: boolean;
+  consentEmail?: boolean;
+  consentCall?: boolean;
 }
+
+export type LeadConsentChannel = 'WHATSAPP' | 'SMS' | 'EMAIL' | 'CALL';
+export type LeadConsentSource = 'EMAIL_REPLY' | 'PHONE_CONVERSATION' | 'MESSAGING_CONVERSATION' | 'WRITTEN_FORM' | 'IN_PERSON' | 'OTHER';
+export type LeadConsentUpdate = Partial<Record<LeadConsentChannel, boolean>> & { source: LeadConsentSource; expectedContact: string | null };
+export interface LeadConsentEvent {
+  id: string;
+  channel: LeadConsentChannel;
+  allowed: boolean;
+  source: string | null;
+  createdAt: string;
+  actorName: string | null;
+}
+export type LeadConsentSettings = Record<LeadConsentChannel, { allowed: boolean; updatedAt: string | null; source: string | null }> & {
+  history: LeadConsentEvent[];
+};
 
 export interface LeadInput {
   fullName: string;
@@ -78,20 +114,24 @@ export interface Activity {
   user?: { id: string; name: string; email?: string } | null;
 }
 
-export interface TimelineEntry {
-  kind: 'ACTIVITY' | 'COMMUNICATION' | 'CALL' | 'TASK' | 'SITE_VISIT' | 'STAGE_HISTORY' | string;
-  id: string;
-  createdAt?: string;
-  occurredAt?: string;
-  type?: string;
-  title?: string | null;
-  description?: string | null;
-  stage?: string;
-  fromStage?: string | null;
-  toStage?: string | null;
-  user?: { id: string; name: string; email?: string } | null;
-  [key: string]: unknown;
-}
+type TimelinePerson = { id: string; name: string } | null;
+type TimelineCommunication = Pick<CommunicationEvent, 'id' | 'channel' | 'direction' | 'status' | 'subject' | 'body' | 'providerMessageId'> & { user: TimelinePerson };
+type TimelineCall = Pick<CommunicationEvent, 'id' | 'direction' | 'status' | 'durationSeconds' | 'recording'> & {
+  providerCallId?: string | null;
+  user: TimelinePerson;
+  notes?: string | null;
+  outcome?: string | null;
+};
+type TimelineStage = { id: string; fromStage: string | null; toStage: string; reason: string | null; changedBy: TimelinePerson };
+
+export type TimelineEntry = { timestamp: string } & (
+  | { kind: 'ACTIVITY'; data: Activity }
+  | { kind: 'COMMUNICATION'; data: TimelineCommunication }
+  | { kind: 'CALL'; data: TimelineCall }
+  | { kind: 'TASK'; data: Task }
+  | { kind: 'SITE_VISIT'; data: SiteVisit }
+  | { kind: 'STAGE_HISTORY'; data: TimelineStage }
+);
 
 export interface LeadPropertyLink {
   id: string;
@@ -136,6 +176,7 @@ export type CreateTaskInput = TaskFields & { leadId: string; assignedToId?: stri
 export type UpdateTaskInput = Partial<TaskFields & Pick<Task, 'status'>>;
 
 export type SiteVisitStatus = 'SCHEDULED' | 'RESCHEDULED' | 'COMPLETED' | 'CANCELLED' | 'NO_SHOW';
+export type SiteVisitReminderStatus = 'PENDING' | 'PROCESSING' | 'SENT' | 'DELIVERED' | 'FAILED' | 'BLOCKED' | 'CANCELLED';
 
 export interface SiteVisitSummary {
   total: number;
@@ -159,6 +200,8 @@ export interface SiteVisit {
   lead?: { id: string; fullName: string; phone?: string } | null;
   property?: { id: string; title: string; projectName?: string; location?: string } | null;
   assignedTo?: { id: string; name: string } | null;
+  reminders?: Array<{ id: string; channel: string; status: SiteVisitReminderStatus; sendAt: string; sentAt: string | null;
+    failedAt: string | null; deliveredAt: string | null; failureReason: string | null }>;
   history?: Array<{
     id: string; title: string; description: string | null; createdAt: string; user: { name: string } | null;
   }>;
@@ -217,11 +260,21 @@ export interface ApiResponse<T> {
 }
 
 export type CommunicationChannel = 'WHATSAPP' | 'SMS' | 'EMAIL' | 'CALL' | 'ACTIVITY';
-export interface CommunicationCapabilities { whatsappConfigured: boolean; smsConfigured: boolean; exotelConfigured: boolean; gmailConfigured: boolean; gmailConnected: boolean; gmailAddress?: string | null; }
+export interface CommunicationCapabilities {
+  whatsappConfigured: boolean;
+  smsConfigured: boolean;
+  exotelConfigured: boolean;
+  gmailConfigured: boolean;
+  gmailConnected: boolean;
+  gmailSyncEnabled?: boolean;
+  gmailSyncAuthorized?: boolean;
+  gmailAddress?: string | null;
+  gmailStatusUnavailable?: boolean;
+}
 export interface CommunicationEvent {
   kind: 'COMMUNICATION' | 'CALL' | 'ACTIVITY' | string;
   id: string;
-  lead?: { id: string; fullName: string; phone?: string | null; email?: string | null } | null;
+  lead?: { id: string; fullName: string; phone?: string | null; email?: string | null; priority?: string; nextFollowUpAt?: string | null } | null;
   channel: CommunicationChannel | string;
   direction?: string;
   status?: string;
@@ -230,6 +283,7 @@ export interface CommunicationEvent {
   threadId?: string | null;
   subject?: string | null;
   body?: string | null;
+  mediaUrl?: string | null;
   fromAddress?: string | null;
   toAddress?: string | null;
   timestamp: string;
@@ -239,6 +293,9 @@ export interface CommunicationEvent {
   metadata?: Record<string, unknown> | null;
   linkedCommunicationId?: string | null;
   conversationKey?: string;
+  unreadCount?: number;
+  receivedAt?: string;
+  isAmbiguousMatch?: boolean;
 }
 
 export type AIInsightType =
@@ -323,12 +380,15 @@ export interface DashboardAnalytics {
     tasksCompleted: number;
     overdueTasks: number;
     siteVisitsHandled: number;
+    completedSiteVisits: number;
     bookingsAchieved: number;
     conversionRate: number;
   }>;
   followUps: {
     upcomingTasks: Array<{
       id: string;
+      leadId?: string;
+      assignedToId?: string | null;
       title: string;
       dueAt: string;
       priority: string;
@@ -340,6 +400,7 @@ export interface DashboardAnalytics {
       dueAt: string;
       priority: string;
       lead?: { id: string; fullName: string } | null;
+      assignedTo?: { id: string; name: string } | null;
     }>;
     upcomingSiteVisits: Array<{
       id: string;
@@ -373,5 +434,6 @@ export interface DashboardAnalytics {
     agents: Array<{ id: string; name: string; role: string }>;
     sources: string[];
     locations: string[];
+    properties: Array<{ id: string; title: string; projectName: string }>;
   };
 }

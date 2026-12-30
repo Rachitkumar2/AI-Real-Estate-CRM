@@ -10,6 +10,8 @@ import webhookRoutes from './webhook.routes';
 import callRoutes from './call.routes';
 import aiRoutes from './ai.routes';
 import dashboardRoutes from './dashboard.routes';
+import settingsRoutes from './settings.routes';
+import publicEnquiryRoutes from './publicEnquiry.routes';
 
 const router = Router();
 
@@ -29,6 +31,7 @@ router.get('/', (_req, res) => {
       calls: '/api/v1/calls',
       ai: '/api/v1/ai',
       dashboard: '/api/v1/dashboard',
+      settings: '/api/v1/settings',
     },
   });
 });
@@ -44,5 +47,7 @@ router.use('/webhooks', webhookRoutes);
 router.use('/calls', callRoutes);
 router.use('/ai', aiRoutes);
 router.use('/dashboard', dashboardRoutes);
+router.use('/settings', settingsRoutes);
+router.use('/public/enquiries', publicEnquiryRoutes);
 
 export default router;

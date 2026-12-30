@@ -1,6 +1,8 @@
 import {
+  CallStatus,
   CommunicationChannel,
   CommunicationDirection,
+  CommunicationStatus,
   LeadSource,
   LeadStage,
   Prisma,
@@ -12,12 +14,24 @@ import {
 import { prisma } from '../config/prisma';
 import { visibleCommunication } from '../services/gmail.visibility';
 
+const confirmedMessage = {
+  direction: CommunicationDirection.OUTBOUND,
+  providerMessageId: { not: null },
+  status: { in: [CommunicationStatus.SENT, CommunicationStatus.DELIVERED, CommunicationStatus.READ] },
+} satisfies Prisma.CommunicationWhereInput;
+const connectedCall = {
+  direction: CommunicationDirection.OUTBOUND,
+  providerCallId: { not: null },
+  status: { in: [CallStatus.ANSWERED, CallStatus.COMPLETED] },
+} satisfies Prisma.CallWhereInput;
+
 export interface DashboardFilterInput {
   startDate?: Date;
   endDate?: Date;
   ownerId?: string;
   source?: LeadSource;
   location?: string;
+  propertyId?: string;
 }
 
 export const buildLeadWhere = (
@@ -35,6 +49,10 @@ export const buildLeadWhere = (
     ...(filters.location
       ? { location: { contains: filters.location, mode: 'insensitive' } }
       : {}),
+    ...(filters.propertyId ? { OR: [
+      { properties: { some: { propertyId: filters.propertyId } } },
+      { siteVisits: { some: { propertyId: filters.propertyId } } },
+    ] } : {}),
     ...(filters.startDate || filters.endDate
       ? {
           createdAt: {
@@ -74,6 +92,8 @@ export const dashboardRepository = {
       orgUsers,
       recentActivities,
       persistedInsights,
+      properties,
+      leadFilterOptions,
     ] = await Promise.all([
       prisma.lead.findMany({
         where: leadWhere,
@@ -89,13 +109,31 @@ export const dashboardRepository = {
           createdAt: true,
           firstResponseAt: true,
           lastContactAt: true,
+          // The date filter selects the lead cohort. Its first response may come later.
+          communications: {
+            where: {
+              organizationId,
+              ...visibleCommunication,
+              ...confirmedMessage,
+              channel: { in: [CommunicationChannel.WHATSAPP, CommunicationChannel.SMS, CommunicationChannel.EMAIL] },
+            },
+            select: { sentAt: true, createdAt: true },
+          },
+          calls: {
+            where: {
+              organizationId,
+              ...connectedCall,
+            },
+            select: { startedAt: true, createdAt: true },
+          },
         },
       }),
       prisma.task.findMany({
         where: {
           organizationId,
           ...(effectiveOwnerId ? { assignedToId: effectiveOwnerId } : {}),
-          ...(filters.source || filters.location ? { lead: leadWhere } : {}),
+          ...(dateRange ? { dueAt: dateRange } : {}),
+          ...(filters.source || filters.location || filters.propertyId ? { lead: leadWhere } : {}),
         },
         select: {
           id: true,
@@ -115,8 +153,9 @@ export const dashboardRepository = {
         where: {
           organizationId,
           ...(effectiveOwnerId ? { assignedToId: effectiveOwnerId } : {}),
+          ...(filters.propertyId ? { propertyId: filters.propertyId } : {}),
           ...(dateRange ? { scheduledAt: dateRange } : {}),
-          ...(filters.source || filters.location ? { lead: leadWhere } : {}),
+          ...(filters.source || filters.location || filters.propertyId ? { lead: leadWhere } : {}),
         },
         select: {
           id: true,
@@ -137,6 +176,7 @@ export const dashboardRepository = {
           ...(filters.location
             ? { location: { contains: filters.location, mode: 'insensitive' } }
             : {}),
+          ...(filters.propertyId ? { id: filters.propertyId } : {}),
         },
       }),
       prisma.property.groupBy({
@@ -146,6 +186,7 @@ export const dashboardRepository = {
           ...(filters.location
             ? { location: { contains: filters.location, mode: 'insensitive' } }
             : {}),
+          ...(filters.propertyId ? { id: filters.propertyId } : {}),
         },
         _count: { id: true },
       }),
@@ -160,8 +201,12 @@ export const dashboardRepository = {
               { direction: CommunicationDirection.INBOUND },
             ],
           },
-          ...(dateRange ? { createdAt: dateRange } : {}),
-          ...(effectiveOwnerId || filters.source || filters.location
+          AND: [
+            { OR: [confirmedMessage, { direction: CommunicationDirection.INBOUND,
+              status: { in: [CommunicationStatus.RECEIVED, CommunicationStatus.READ] } }] },
+            ...(dateRange ? [{ OR: [{ sentAt: dateRange }, { sentAt: null, createdAt: dateRange }] }] : []),
+          ],
+          ...(effectiveOwnerId || filters.source || filters.location || filters.propertyId
             ? { lead: leadWhere }
             : {}),
         },
@@ -177,8 +222,11 @@ export const dashboardRepository = {
       prisma.call.findMany({
         where: {
           organizationId,
-          ...(dateRange ? { createdAt: dateRange } : {}),
-          ...(effectiveOwnerId || filters.source || filters.location
+          AND: [
+            { OR: [connectedCall, { direction: CommunicationDirection.INBOUND, providerCallId: { not: null } }] },
+            ...(dateRange ? [{ OR: [{ startedAt: dateRange }, { startedAt: null, createdAt: dateRange }] }] : []),
+          ],
+          ...(effectiveOwnerId || filters.source || filters.location || filters.propertyId
             ? { lead: leadWhere }
             : {}),
         },
@@ -203,7 +251,8 @@ export const dashboardRepository = {
       prisma.activity.findMany({
         where: {
           organizationId,
-          ...(effectiveOwnerId || filters.source || filters.location
+          ...(dateRange ? { createdAt: dateRange } : {}),
+          ...(effectiveOwnerId || filters.source || filters.location || filters.propertyId
             ? { lead: leadWhere }
             : {}),
         },
@@ -222,7 +271,7 @@ export const dashboardRepository = {
       prisma.aIInsight.findMany({
         where: {
           organizationId,
-          ...(effectiveOwnerId || filters.source || filters.location
+          ...(effectiveOwnerId || filters.source || filters.location || filters.propertyId
             ? { lead: leadWhere }
             : {}),
         },
@@ -237,6 +286,12 @@ export const dashboardRepository = {
           lead: { select: { id: true, fullName: true, stage: true, priority: true } },
         },
       }),
+      prisma.property.findMany({
+        where: { organizationId },
+        select: { id: true, title: true, projectName: true },
+        orderBy: [{ projectName: 'asc' }, { title: 'asc' }],
+      }),
+      prisma.lead.groupBy({ by: ['source', 'location'], where: buildLeadWhere(organizationId, role, userId, {}) }),
     ]);
 
     return {
@@ -250,6 +305,8 @@ export const dashboardRepository = {
       orgUsers,
       recentActivities,
       persistedInsights,
+      properties,
+      leadFilterOptions,
       terminalStages: [LeadStage.BOOKED, LeadStage.LOST, LeadStage.NOT_INTERESTED] as LeadStage[],
       openTaskStatus: TaskStatus.PENDING,
       completedTaskStatus: TaskStatus.COMPLETED,

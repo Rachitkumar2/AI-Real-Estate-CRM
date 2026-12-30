@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { authApi, tokenStore } from '../services/api/client';
+import { authApi, settingsApi, tokenStore } from '../services/api/client';
 import type { AuthPayload, Organization, User } from '../types/api';
 
 interface AuthContextValue {
@@ -7,8 +7,11 @@ interface AuthContextValue {
   organization: Organization | null;
   isLoading: boolean;
   isAuthenticated: boolean;
+  passwordChanged: boolean;
   login: (email: string, password: string) => Promise<void>;
   register: (input: { organizationName: string; name: string; email: string; password: string }) => Promise<void>;
+  setWorkspace: (workspace: Organization) => void;
+  changePassword: (currentPassword: string, newPassword: string) => Promise<void>;
   logout: () => Promise<void>;
 }
 
@@ -18,6 +21,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [organization, setOrganization] = useState<Organization | null>(null);
   const [isLoading, setIsLoading] = useState(true);
+  const [passwordChanged, setPasswordChanged] = useState(false);
 
   useEffect(() => {
     const restoreSession = async () => {
@@ -43,28 +47,40 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     organization,
     isLoading,
     isAuthenticated: Boolean(user),
+    passwordChanged,
     login: async (email, password) => {
       const payload = await authApi.login(email, password) as AuthPayload;
       tokenStore.setTokens(payload);
       setUser(payload.user);
       setOrganization(payload.organization);
+      setPasswordChanged(false);
     },
     register: async (input) => {
       const payload = await authApi.register(input) as AuthPayload;
       tokenStore.setTokens(payload);
       setUser(payload.user);
       setOrganization(payload.organization);
+      setPasswordChanged(false);
+    },
+    setWorkspace: setOrganization,
+    changePassword: async (currentPassword, newPassword) => {
+      await settingsApi.changePassword(currentPassword, newPassword);
+      tokenStore.clear();
+      setPasswordChanged(true);
+      setUser(null);
+      setOrganization(null);
     },
     logout: async () => {
       try {
         if (tokenStore.getAccessToken()) await authApi.logout();
       } finally {
         tokenStore.clear();
+        setPasswordChanged(false);
         setUser(null);
         setOrganization(null);
       }
     },
-  }), [isLoading, organization, user]);
+  }), [isLoading, organization, passwordChanged, user]);
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }

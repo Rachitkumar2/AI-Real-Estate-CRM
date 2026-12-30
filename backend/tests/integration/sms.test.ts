@@ -9,11 +9,15 @@ describe('Twilio SMS & Webhook Security APIs', () => {
   const app = createApp();
   let horizonAgentToken = '';
   let apexManagerToken = '';
-  let priyaLeadId = '';
+  let fixtureLeadId = '';
   const testSmsSid = `SM_TEST_SMS_${Date.now()}`;
   const testInboundSmsSid = `SM_TEST_SMS_IN_${Date.now()}`;
   const originalAuthToken = env.TWILIO_AUTH_TOKEN;
   const originalWebhookBase = env.WEBHOOK_BASE_URL;
+  const originalRoutes = env.INBOUND_PROVIDER_ROUTES;
+  const originalAccount = env.TWILIO_ACCOUNT_SID;
+  const accountId = 'AC_sms_fixture';
+  const destination = '+12025550120';
 
   beforeAll(async () => {
     env.TWILIO_AUTH_TOKEN = 'test_twilio_auth_token_for_hmac_12345';
@@ -33,23 +37,22 @@ describe('Twilio SMS & Webhook Security APIs', () => {
     horizonAgentToken = ha.body.data.accessToken;
     apexManagerToken = am.body.data.accessToken;
 
-    const leadsRes = await request(app)
-      .get('/api/v1/leads?search=Priya')
-      .set('Authorization', `Bearer ${horizonAgentToken}`);
-    priyaLeadId = leadsRes.body.data[0].id;
+    const organizationId = ha.body.data.organization.id;
+    const lead = await prisma.lead.create({ data: { organizationId, fullName: 'SMS Fixture',
+      phone: '+12025550174', consentSms: true,
+      consentHistory: { create: { organizationId, channel: 'SMS', allowed: true } } } });
+    fixtureLeadId = lead.id;
+    env.TWILIO_ACCOUNT_SID = accountId;
+    env.INBOUND_PROVIDER_ROUTES = JSON.stringify([{ provider: 'twilio_sms', accountId, destination, organizationId: ha.body.data.organization.id }]);
   });
 
   afterAll(async () => {
     env.TWILIO_AUTH_TOKEN = originalAuthToken;
     env.WEBHOOK_BASE_URL = originalWebhookBase;
+    env.TWILIO_ACCOUNT_SID = originalAccount;
+    env.INBOUND_PROVIDER_ROUTES = originalRoutes;
 
-    await prisma.activity.deleteMany({
-      where: {
-        leadId: priyaLeadId,
-        title: { in: ['SMS sent', 'SMS received'] },
-        createdAt: { gte: new Date(Date.now() - 5 * 60 * 1000) },
-      },
-    });
+    await prisma.activity.deleteMany({ where: { leadId: fixtureLeadId } });
     await prisma.communication.deleteMany({
       where: { providerMessageId: { in: [testSmsSid, testInboundSmsSid] } },
     });
@@ -60,6 +63,7 @@ describe('Twilio SMS & Webhook Security APIs', () => {
         },
       },
     });
+    if (fixtureLeadId) await prisma.lead.delete({ where: { id: fixtureLeadId } });
     await prisma.$disconnect();
   });
 
@@ -68,7 +72,7 @@ describe('Twilio SMS & Webhook Security APIs', () => {
       .post('/api/v1/communications/sms/send')
       .set('Authorization', `Bearer ${apexManagerToken}`)
       .send({
-        leadId: priyaLeadId,
+        leadId: fixtureLeadId,
         body: 'Cross-tenant SMS test',
       });
 
@@ -89,7 +93,7 @@ describe('Twilio SMS & Webhook Security APIs', () => {
       .post('/api/v1/communications/sms/send')
       .set('Authorization', `Bearer ${horizonAgentToken}`)
       .send({
-        leadId: priyaLeadId,
+        leadId: fixtureLeadId,
         body: 'Reminder: Your site visit at Demo Residence A is tomorrow at 11 AM.',
       });
 
@@ -106,7 +110,7 @@ describe('Twilio SMS & Webhook Security APIs', () => {
       .type('form')
       .send({
         MessageSid: testInboundSmsSid,
-        From: '+919876543001',
+        From: '+12025550174',
         Body: 'Unsigned SMS',
       });
     expect(badRes.status).toBe(403);
@@ -115,7 +119,9 @@ describe('Twilio SMS & Webhook Security APIs', () => {
     const fullUrl = `${env.WEBHOOK_BASE_URL}${path}`;
     const formPayload = {
       MessageSid: testInboundSmsSid,
-      From: '+919876543001',
+      AccountSid: accountId,
+      To: destination,
+      From: '+12025550174',
       Body: 'Please share the brochure link via SMS',
     };
 
@@ -152,6 +158,7 @@ describe('Twilio SMS & Webhook Security APIs', () => {
     const formPayload = {
       MessageSid: testSmsSid,
       MessageStatus: 'delivered',
+      AccountSid: accountId,
     };
 
     const signature = twilio.getExpectedTwilioSignature(

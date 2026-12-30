@@ -5,12 +5,43 @@
 body { margin: 0; min-width: 320px; }
 button, input { font: inherit; }
 button { cursor: pointer; }
-.field { @apply w-full rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm text-slate-800 outline-none transition placeholder:text-slate-400 focus:border-teal-500 focus:ring-4 focus:ring-teal-500/10; }
-.button-primary { @apply inline-flex items-center justify-center gap-2 rounded-xl bg-teal-700 px-4 py-3 text-sm font-semibold text-white shadow-sm transition hover:bg-teal-800 focus:outline-none focus:ring-4 focus:ring-teal-500/20; }
-.card { @apply rounded-2xl border border-slate-200 bg-white p-5 shadow-sm shadow-slate-200/40 sm:p-6; }
-.page-title { @apply mt-1 text-2xl font-semibold tracking-tight text-slate-900 sm:text-3xl; }
-.section-title { @apply mt-1 text-lg font-semibold tracking-tight text-slate-900; }
-.section-kicker, .eyebrow { @apply text-xs font-semibold uppercase tracking-[0.16em] text-teal-700; }
-:is(.task-workspace, .visit-workspace) .button-secondary { @apply inline-flex items-center justify-center gap-2 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm font-semibold text-slate-700 transition hover:border-slate-300 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-teal-600 disabled:cursor-not-allowed disabled:opacity-50; }
-:is(.task-workspace, .visit-workspace) .badge { @apply inline-flex rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium text-slate-700; }
-:is(.task-workspace, .visit-workspace) .badge-red { @apply bg-rose-50 text-rose-700; }
+@layer components {
+  .crm-shell { @apply bg-slate-100/75; }
+  .crm-main :where(a, button):focus-visible { @apply outline-2 outline-offset-2 outline-teal-700; }
+  .workspace-heading { @apply flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4 sm:gap-4; }
+  .field { @apply min-w-0 w-full rounded-lg border border-slate-300 bg-white px-3.5 py-2.5 text-sm text-slate-900 outline-none transition placeholder:text-slate-500 focus:border-teal-600 focus:ring-3 focus:ring-teal-500/15 disabled:bg-slate-100 disabled:text-slate-600; }
+  select.field { @apply pr-7; }
+  .crm-main input[type="checkbox"], .crm-main input[type="radio"] { @apply accent-teal-700; }
+  .button-primary, .button-secondary { @apply inline-flex min-h-10 items-center justify-center gap-2 rounded-lg px-3.5 py-2 text-sm font-semibold transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-teal-700 disabled:cursor-not-allowed disabled:opacity-50; }
+  .button-primary { @apply border border-teal-800 bg-teal-700 text-white shadow-sm hover:bg-teal-800; }
+  .button-secondary { @apply border border-slate-300 bg-white text-slate-700 hover:border-slate-400 hover:bg-slate-50 hover:text-slate-950; }
+  .card { @apply rounded-2xl border border-slate-200 bg-white p-4 shadow-sm shadow-slate-200/50 sm:p-5; }
+  .page-title { @apply text-2xl font-semibold tracking-tight text-slate-950 sm:text-3xl; }
+  .section-title { @apply text-lg font-semibold tracking-tight text-slate-950; }
+  .section-kicker, .eyebrow { @apply text-xs font-semibold uppercase tracking-[0.14em] text-teal-800; }
+  .badge { @apply inline-flex max-w-full items-center rounded-md bg-slate-100 px-2 py-1 text-xs font-medium leading-snug text-slate-700; }
+  .badge-red { @apply bg-rose-50 text-rose-800; }
+  .badge-amber { @apply bg-amber-50 text-amber-900; }
+  .badge-green { @apply bg-teal-50 text-teal-800; }
+  .crm-table thead { @apply border-b border-slate-200 bg-slate-50/95 text-xs text-slate-600; }
+  .crm-table thead th { @apply font-semibold; }
+  .crm-table tbody tr { @apply transition-colors hover:bg-teal-50/40 focus-within:bg-teal-50/60; }
+  .crm-table td { @apply text-slate-700; }
+  .lead-cell-label { @apply hidden; }
+
+  @media (width < 48rem) {
+    .lead-table, .lead-table tbody { display: block; }
+    .lead-table thead { @apply sr-only; }
+    .lead-table tr { @apply grid grid-cols-2 gap-x-3 gap-y-2.5 px-4 py-3.5; }
+    .lead-table td { @apply min-w-0 p-0 break-words; }
+    .lead-table td:first-child { @apply col-span-2 border-b border-slate-100 pb-2.5; }
+    .lead-cell-label { @apply mb-0.5 block text-xs font-medium text-slate-600; }
+  }
+}
+.dashboard-header-art {
+  background:
+    repeating-linear-gradient(90deg, transparent 0 35px, rgb(255 255 255 / 7%) 35px 36px),
+    repeating-linear-gradient(0deg, transparent 0 35px, rgb(255 255 255 / 7%) 35px 36px),
+    radial-gradient(ellipse at 95% 105%, #128177, #12514f 40%, transparent 75%),
+    linear-gradient(110deg, #101c31, #103443);
+}
