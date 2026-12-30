@@ -267,19 +267,18 @@ describe('Workspace settings and agent management', () => {
     expect((await request(app).post('/api/v1/auth/refresh').send({ refreshToken: oldRefreshToken })).status).toBe(401);
   });
 
-  it('lets a manager reset a local agent password after confirming their own password', async () => {
+  it('lets a manager reset a local agent password with only the new password', async () => {
     const local = await create('reset-local');
     const outside = await create('reset-outside', otherManagerToken);
     const session = await login(agentEmail('reset-local'));
     expect([local.status, outside.status, session.status]).toEqual([201, 201, 200]);
     const { accessToken, refreshToken } = session.body.data;
-    const payload = { currentPassword: password, newPassword: 'New-agent-password' };
+    const payload = { newPassword: 'New-agent-password' };
     const reset = (id: string, body = payload, token = managerToken) => request(app).patch(`/api/v1/settings/users/${id}/password`)
       .set('Authorization', bearer(token)).send(body);
 
     expect((await reset(local.body.data.id, payload, accessToken)).status).toBe(403);
-    expect((await reset(local.body.data.id, { ...payload, currentPassword: 'incorrect-password' })).body.error.code)
-      .toBe('INCORRECT_CURRENT_PASSWORD');
+    expect((await request(app).patch(`/api/v1/settings/users/${local.body.data.id}/password`).send(payload)).status).toBe(401);
     expect((await reset(local.body.data.id, { ...payload, newPassword: 'short' })).status).toBe(400);
     expect((await reset(outside.body.data.id)).status).toBe(404);
     expect((await reset(managerId)).status).toBe(404);

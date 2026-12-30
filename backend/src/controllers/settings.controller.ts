@@ -11,7 +11,7 @@ export const settingsController = {
   },
   async resetAgentPassword(req: Request, res: Response, next: NextFunction) {
     try {
-      await authService.resetAgentPassword(req.user!, String(req.params.id), req.body);
+      await authService.resetAgentPassword(req.user!, String(req.params.id), req.body.newPassword);
       res.json({ success: true, data: null });
     } catch (error) { next(error); }
   },

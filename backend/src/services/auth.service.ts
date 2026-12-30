@@ -245,10 +245,12 @@ export const authService = {
     }
   },
 
-  async resetAgentPassword(manager: AuthUser, agentId: string, input: ChangePasswordInput) {
+  async resetAgentPassword(manager: AuthUser, agentId: string, newPassword: string) {
+    if (manager.role !== UserRole.MANAGER) {
+      throw new AppError('Insufficient permissions for this action', 403, 'FORBIDDEN');
+    }
     try {
-      await verifyCurrentPassword({ ...activeAccount(manager), role: UserRole.MANAGER }, input.currentPassword);
-      const passwordHash = await hashPassword(input.newPassword);
+      const passwordHash = await hashPassword(newPassword);
       const result = await prisma.user.updateMany({
         where: { id: agentId, organizationId: manager.organizationId, role: UserRole.AGENT },
         data: { passwordHash, refreshTokenHash: null },

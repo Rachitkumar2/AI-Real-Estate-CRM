@@ -2,6 +2,7 @@ import { useState, type FormEvent } from 'react';
 import { LockKeyhole } from 'lucide-react';
 import { useAuth } from '../../contexts/AuthContext';
 import { ApiError } from '../../services/api/client';
+import { PasswordInput } from './PasswordInput';
 
 const fields = [
   { name: 'currentPassword', label: 'Current password', autoComplete: 'current-password' },
@@ -59,10 +60,8 @@ export function PasswordForm() {
       <fieldset disabled={saving} className="grid gap-4">
         {fields.map(({ name, label, autoComplete }) => (
           <div key={name}>
-            <label className="block text-sm font-medium">{label}
-              <input className="field mt-1" name={name} type="password" required autoComplete={autoComplete}
-                aria-invalid={Boolean(fieldErrors[name])} aria-describedby={fieldErrors[name] ? `settings-${name}-error` : undefined} />
-            </label>
+            <PasswordInput label={label} name={name} required autoComplete={autoComplete}
+              aria-invalid={Boolean(fieldErrors[name])} aria-describedby={fieldErrors[name] ? `settings-${name}-error` : undefined} />
             {fieldErrors[name] && <p id={`settings-${name}-error`} role="alert" className="mt-1 text-sm text-red-700">{fieldErrors[name]}</p>}
           </div>
         ))}

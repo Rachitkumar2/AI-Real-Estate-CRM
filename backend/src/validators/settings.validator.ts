@@ -24,7 +24,10 @@ export const changePasswordSchema = {
   }),
 };
 
-export const resetAgentPasswordSchema = { params: idParams, body: changePasswordSchema.body };
+export const resetAgentPasswordSchema = {
+  params: idParams,
+  body: z.object({ newPassword }).strict(),
+};
 
 export const updateWorkspaceSchema = {
   body: z.object({
