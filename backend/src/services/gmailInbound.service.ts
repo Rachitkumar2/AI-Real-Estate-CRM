@@ -44,13 +44,36 @@ async function existingLead(tx: Prisma.TransactionClient, organizationId: string
 
 async function importMessage(organizationId: string, mailbox: string, labelId: string, raw: unknown) {
   const parsed = messageSchema.safeParse(raw);
-  if (!parsed.success) return null;
+ if (!parsed.success) {
+  logger.warn({
+    issues: parsed.error.issues.map(({ path, code }) => ({
+      path,
+      code
+    }))
+  }, 'GMAIL_DEBUG: Validation failed');
+  return null;
+}
   const message = parsed.data;
-  if (!message.labelIds.includes(labelId) || message.labelIds.some((label) => ['SENT', 'DRAFT', 'SPAM', 'TRASH'].includes(label))) return null;
+  if (!message.labelIds.includes(labelId) ||
+    message.labelIds.some((label) =>
+      ['SENT', 'DRAFT', 'SPAM', 'TRASH'].includes(label))) {
+  logger.warn({
+    labelIds: message.labelIds,
+    expectedLabelId: labelId
+  }, 'GMAIL_DEBUG: Message skipped by label filter');
+  return null;
+}
   const header = (name: string) => message.payload.headers.find((entry) => entry.name.toLowerCase() === name)?.value ?? '';
   const from = header('from').trim();
   const address = addressSchema.safeParse((from.match(/<([^<>]+)>\s*$/)?.[1] ?? from).trim().toLowerCase());
-  if (!address.success || address.data === mailbox.toLowerCase()) return null;
+  if (!address.success || address.data === mailbox.toLowerCase()) {
+  logger.warn({
+    validAddress: address.success,
+    selfSent: address.success &&
+      address.data === mailbox.toLowerCase()
+  }, 'GMAIL_DEBUG: Sender rejected');
+  return null;
+}
   const sender = address.data;
   const name = from.replace(/<[^<>]+>\s*$/, '').trim().replace(/^"|"$/g, '').replace(/[\r\n]+/g, ' ').slice(0, 120);
   const sentAt = new Date(Number(message.internalDate));
@@ -105,7 +128,10 @@ async function syncMailbox(organizationId: string, labelName: string): Promise<S
     const known = new Set((await prisma.communication.findMany({ where: { organizationId, provider: 'gmail',
       providerMessageId: { in: response.messages.map(({ id }) => id) } }, select: { providerMessageId: true } })).map(({ providerMessageId }) => providerMessageId));
     for (const { id } of response.messages) {
-      if (known.has(id)) continue;
+     if (known.has(id)) {
+  logger.info('GMAIL_DEBUG: Message already exists in database');
+  continue;
+}
       const changed = await importMessage(organizationId, account.emailAddress, label.id,
         await requestGoogle(`${inbox}/messages/${encodeURIComponent(id)}?format=full`, {}, token));
       if (changed) result[changed] += 1;
