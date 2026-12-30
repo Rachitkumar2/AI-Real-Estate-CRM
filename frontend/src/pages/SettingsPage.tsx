@@ -30,7 +30,8 @@ export function SettingsPage() {
       )}
       {isManager && <AccountDetails user={user} />}
     </div>
-    {isManager ? <TeamManagement /> : <PasswordForm />}
+    <PasswordForm />
+    {isManager && <TeamManagement />}
   </div>;
 }
 
@@ -181,6 +182,8 @@ function TeamManagement() {
               <td className="px-4 py-3">
                 <div className="flex flex-wrap gap-2">
                   <button type="button" aria-label={`Edit ${agent.name}`} className="button-secondary" onClick={() => setDialog({ kind: 'edit', agent })}>Edit</button>
+                  <button type="button" aria-label={`Reset password for ${agent.name}`} className="button-secondary"
+                    onClick={() => setDialog({ kind: 'resetPassword', agent })}>Reset password</button>
                   <button type="button" aria-label={`${agent.isActive ? 'Deactivate' : 'Activate'} ${agent.name}`} className="button-secondary"
                     onClick={() => setDialog({ kind: agent.isActive ? 'deactivate' : 'activate', agent })}>{agent.isActive ? 'Deactivate' : 'Activate'}</button>
                 </div>
@@ -191,6 +194,6 @@ function TeamManagement() {
       </div>
     )}
     {dialog && <AgentDialog action={dialog} onClose={() => setDialog(undefined)}
-      onSaved={(_member, message) => { setDialog(undefined); setNotice(message); setRevision((value) => value + 1); }} />}
+      onSaved={(message) => { setDialog(undefined); setNotice(message); setRevision((value) => value + 1); }} />}
   </section>;
 }

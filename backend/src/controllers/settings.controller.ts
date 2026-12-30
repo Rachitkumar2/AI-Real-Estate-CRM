@@ -5,7 +5,13 @@ import { settingsService } from '../services/settings.service';
 export const settingsController = {
   async changePassword(req: Request, res: Response, next: NextFunction) {
     try {
-      await authService.changeAgentPassword(req.user!, req.body);
+      await authService.changePassword(req.user!, req.body);
+      res.json({ success: true, data: null });
+    } catch (error) { next(error); }
+  },
+  async resetAgentPassword(req: Request, res: Response, next: NextFunction) {
+    try {
+      await authService.resetAgentPassword(req.user!, String(req.params.id), req.body);
       res.json({ success: true, data: null });
     } catch (error) { next(error); }
   },

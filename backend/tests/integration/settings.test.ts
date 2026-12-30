@@ -138,7 +138,7 @@ describe('Workspace settings and agent management', () => {
     expect(me.body.data).not.toHaveProperty('refreshTokenHash');
   });
 
-  it('requires an authenticated agent and validates the current and new passwords without changing credentials', async () => {
+  it('requires authentication and validates the current and new passwords without changing credentials', async () => {
     expect((await create('invalid-password')).status).toBe(201);
     const session = await login(agentEmail('invalid-password'));
     expect(session.status).toBe(200);
@@ -148,7 +148,8 @@ describe('Workspace settings and agent management', () => {
       .set('Authorization', bearer(accessToken)).send(body);
 
     expect((await request(app).patch('/api/v1/settings/password').send(payload)).status).toBe(401);
-    expect((await change(payload, managerToken)).status).toBe(403);
+    expect((await change({ ...payload, currentPassword: 'incorrect-password' }, managerToken)).body.error.code)
+      .toBe('INCORRECT_CURRENT_PASSWORD');
     const incorrect = await change({ ...payload, currentPassword: 'incorrect-password' });
     expect(incorrect.status).toBe(400);
     expect(incorrect.body.error.code).toBe('INCORRECT_CURRENT_PASSWORD');
@@ -264,5 +265,47 @@ describe('Workspace settings and agent management', () => {
     expect(refreshed.status).toBe(200);
     expect((await request(app).get('/api/v1/auth/me').set('Authorization', bearer(refreshed.body.data.accessToken))).status).toBe(200);
     expect((await request(app).post('/api/v1/auth/refresh').send({ refreshToken: oldRefreshToken })).status).toBe(401);
+  });
+
+  it('lets a manager reset a local agent password after confirming their own password', async () => {
+    const local = await create('reset-local');
+    const outside = await create('reset-outside', otherManagerToken);
+    const session = await login(agentEmail('reset-local'));
+    expect([local.status, outside.status, session.status]).toEqual([201, 201, 200]);
+    const { accessToken, refreshToken } = session.body.data;
+    const payload = { currentPassword: password, newPassword: 'New-agent-password' };
+    const reset = (id: string, body = payload, token = managerToken) => request(app).patch(`/api/v1/settings/users/${id}/password`)
+      .set('Authorization', bearer(token)).send(body);
+
+    expect((await reset(local.body.data.id, payload, accessToken)).status).toBe(403);
+    expect((await reset(local.body.data.id, { ...payload, currentPassword: 'incorrect-password' })).body.error.code)
+      .toBe('INCORRECT_CURRENT_PASSWORD');
+    expect((await reset(local.body.data.id, { ...payload, newPassword: 'short' })).status).toBe(400);
+    expect((await reset(outside.body.data.id)).status).toBe(404);
+    expect((await reset(managerId)).status).toBe(404);
+    const response = await reset(local.body.data.id);
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({ success: true, data: null });
+    expect((await request(app).get('/api/v1/auth/me').set('Authorization', bearer(accessToken))).status).toBe(401);
+    expect((await request(app).get('/api/v1/auth/me').set('Authorization', bearer(managerToken))).status).toBe(200);
+    expect((await request(app).post('/api/v1/auth/refresh').send({ refreshToken })).status).toBe(401);
+    expect((await login(agentEmail('reset-local'))).status).toBe(401);
+    expect((await login(agentEmail('reset-local'), payload.newPassword)).status).toBe(200);
+    expect((await login(agentEmail('reset-outside'))).status).toBe(200);
+  });
+
+  it('lets a manager change their own password and revokes their session', async () => {
+    const session = await login(primaryManagerEmail);
+    expect(session.status).toBe(200);
+    const { accessToken, refreshToken } = session.body.data;
+    const newPassword = 'New-manager-password';
+    const response = await request(app).patch('/api/v1/settings/password').set('Authorization', bearer(accessToken))
+      .send({ currentPassword: password, newPassword });
+
+    expect(response.status).toBe(200);
+    expect((await request(app).get('/api/v1/auth/me').set('Authorization', bearer(accessToken))).status).toBe(401);
+    expect((await request(app).post('/api/v1/auth/refresh').send({ refreshToken })).status).toBe(401);
+    expect((await login(primaryManagerEmail)).status).toBe(401);
+    expect((await login(primaryManagerEmail, newPassword)).status).toBe(200);
   });
 });

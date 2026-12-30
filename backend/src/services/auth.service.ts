@@ -45,6 +45,16 @@ const toSlug = (name: string): string => {
   return `${base || 'org'}-${Date.now().toString(36)}`;
 };
 
+const activeAccount = ({ userId, organizationId, role }: AuthUser) => ({ id: userId, organizationId, role, isActive: true });
+
+async function verifyCurrentPassword(account: ReturnType<typeof activeAccount>, currentPassword: string) {
+  const user = await prisma.user.findFirst({ where: account, select: { passwordHash: true } });
+  if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
+    throw new AppError('Current password is incorrect', 400, 'INCORRECT_CURRENT_PASSWORD');
+  }
+  return user.passwordHash;
+}
+
 export const authService = {
   async register(input: {
     organizationName: string;
@@ -214,18 +224,14 @@ export const authService = {
     });
   },
 
-  async changeAgentPassword({ userId, organizationId }: AuthUser, input: ChangePasswordInput) {
-    const account = { id: userId, organizationId, role: UserRole.AGENT, isActive: true };
+  async changePassword(actor: AuthUser, input: ChangePasswordInput) {
+    const account = activeAccount(actor);
     let changed: number;
     try {
-      const user = await prisma.user.findFirst({ where: account, select: { passwordHash: true } });
-      if (!user || !(await bcrypt.compare(input.currentPassword, user.passwordHash))) {
-        throw new AppError('Current password is incorrect', 400, 'INCORRECT_CURRENT_PASSWORD');
-      }
-
+      const currentHash = await verifyCurrentPassword(account, input.currentPassword);
       const passwordHash = await hashPassword(input.newPassword);
       const result = await prisma.user.updateMany({
-        where: { ...account, passwordHash: user.passwordHash },
+        where: { ...account, passwordHash: currentHash },
         data: { passwordHash, refreshTokenHash: null },
       });
       changed = result.count;
@@ -236,6 +242,21 @@ export const authService = {
 
     if (!changed) {
       throw new AppError('Account changed during this request. Sign in again and retry.', 409, 'ACCOUNT_CHANGED');
+    }
+  },
+
+  async resetAgentPassword(manager: AuthUser, agentId: string, input: ChangePasswordInput) {
+    try {
+      await verifyCurrentPassword({ ...activeAccount(manager), role: UserRole.MANAGER }, input.currentPassword);
+      const passwordHash = await hashPassword(input.newPassword);
+      const result = await prisma.user.updateMany({
+        where: { id: agentId, organizationId: manager.organizationId, role: UserRole.AGENT },
+        data: { passwordHash, refreshTokenHash: null },
+      });
+      if (!result.count) throw new AppError('Agent not found', 404, 'AGENT_NOT_FOUND');
+    } catch (error) {
+      if (error instanceof AppError) throw error;
+      throw new AppError('Unable to reset the agent password', 500, 'PASSWORD_RESET_FAILED');
     }
   },
 

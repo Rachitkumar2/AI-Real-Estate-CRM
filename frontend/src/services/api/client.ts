@@ -131,6 +131,8 @@ export const authApi = {
 export const settingsApi = {
   changePassword: (currentPassword: string, newPassword: string) =>
     apiRequest<null>('/settings/password', { method: 'PATCH', body: JSON.stringify({ currentPassword, newPassword }) }),
+  resetAgentPassword: (id: string, currentPassword: string, newPassword: string) =>
+    apiRequest<null>(`/settings/users/${id}/password`, { method: 'PATCH', body: JSON.stringify({ currentPassword, newPassword }) }),
   updateWorkspace: (input: import('../../types/api').WorkspaceSettingsInput) =>
     apiRequest<import('../../types/api').Organization>('/settings/workspace', { method: 'PATCH', body: JSON.stringify(input) }),
   listUsers: () => apiRequest<import('../../types/api').TeamMember[]>('/settings/users'),
